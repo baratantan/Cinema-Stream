@@ -12,6 +12,7 @@ import android.os.Build
 import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -119,6 +120,7 @@ fun VideoPlayerView(
     var isLoading by remember { mutableStateOf(true) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var hasLoadError by remember(sanitizedUrl) { mutableStateOf(false) }
+    var loadedSourceUrl by remember { mutableStateOf<String?>(null) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
@@ -269,10 +271,36 @@ fun VideoPlayerView(
                             mediaPlaybackRequiresUserGesture = false
                             allowFileAccess = false
                             allowContentAccess = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             setSupportMultipleWindows(false)
                             javaScriptCanOpenWindowsAutomatically = false
+                            userAgentString = userAgentString.replace("; wv", "")
                         }
+                        val targetWebView = this
+                        runCatching {
+                            CookieManager.getInstance().apply {
+                                setAcceptCookie(true)
+                                setAcceptThirdPartyCookies(targetWebView, true)
+                            }
+                        }
+
+                        val adBlockHosts = listOf(
+                            "doubleclick.net",
+                            "googlesyndication.com",
+                            "google-analytics.com",
+                            "googletagmanager.com",
+                            "adnxs.com",
+                            "popads.net",
+                            "popcash.net",
+                            "exoclick.com",
+                            "propellerads.com",
+                            "adsterra.com",
+                            "highperformanceformat.com",
+                            "histats.com",
+                            "coin-hive.com",
+                            "juicyads.com",
+                            "trafficjunky.net"
+                        )
 
                         webViewClient = object : WebViewClient() {
                             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
@@ -284,15 +312,18 @@ fun VideoPlayerView(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
                                 isLoading = false
+                                hasLoadError = false
                                 view?.evaluateJavascript(
                                     """
                                     (function() {
-                                        var css = 'div[class*="ad"], div[id*="ad"], .banner, .popunder, #popunder, iframe[src*="ad"] { display: none !important; pointer-events: none !important; width: 0px !important; height: 0px !important; }';
+                                        var css = 'div[class^="ad-"], div[class$="-ad"], div[class*=" ad-"], div[id^="ad-"], div[id$="-ad"], .popunder, #popunder, ins.adsbygoogle { display: none !important; pointer-events: none !important; width: 0px !important; height: 0px !important; }';
                                         var head = document.head || document.getElementsByTagName('head')[0];
-                                        var style = document.createElement('style');
-                                        style.type = 'text/css';
-                                        style.appendChild(document.createTextNode(css));
-                                        head.appendChild(style);
+                                        if (head) {
+                                            var style = document.createElement('style');
+                                            style.type = 'text/css';
+                                            style.appendChild(document.createTextNode(css));
+                                            head.appendChild(style);
+                                        }
                                         window.open = function() { return null; };
                                     })();
                                     """.trimIndent(),
@@ -306,7 +337,9 @@ fun VideoPlayerView(
                                 error: WebResourceError?
                             ) {
                                 super.onReceivedError(view, request, error)
-                                if (request?.isForMainFrame == true) {
+                                val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) error?.errorCode ?: -1 else -1
+                                // Ignore aborted navigations triggered by fast redirects (-1 / ERROR_UNKNOWN)
+                                if (request?.isForMainFrame == true && code != -1 && code != ERROR_UNKNOWN) {
                                     isLoading = false
                                     hasLoadError = true
                                 }
@@ -316,16 +349,43 @@ fun VideoPlayerView(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): Boolean {
-                                val destinationUrl = request?.url?.toString() ?: ""
-                                val allowedDomains = listOf(
-                                    "vidsrc.to", "vidsrc.me", "embed.su", "autoembed.co", "autoembed.to", "multiembed.to",
-                                    "twitch.tv", "youtube.com", "youtu.be", "vidplay.online", "filemoon.to", "rabbitstream.net",
-                                    "megacloud.tv", "vidsrc.stream", "2embed.cc", "2embed.to", "superembed.cc",
-                                    "kinobox.to", "vidsrc.xyz", "moviesapi.club", "player.vimeo.com"
+                                val uri = request?.url ?: return false
+                                val scheme = uri.scheme?.lowercase() ?: ""
+                                val destinationUrl = uri.toString()
+
+                                if (destinationUrl == "about:blank" || scheme == "data" || scheme == "blob") {
+                                    return false
+                                }
+                                if (scheme != "http" && scheme != "https") {
+                                    return true
+                                }
+
+                                val host = uri.host?.lowercase() ?: ""
+                                if (adBlockHosts.any { host == it || host.endsWith(".$it") }) {
+                                    return true
+                                }
+
+                                // Allow nested player iframes (e.g. cloudnestra, cloudflare, CDN players)
+                                if (request.isForMainFrame == false) {
+                                    return false
+                                }
+
+                                val sourceHost = runCatching { Uri.parse(sanitizedUrl).host?.lowercase() }.getOrNull().orEmpty()
+                                val allowedPrefixesOrDomains = listOf(
+                                    "vidsrc.", "embed.su", "autoembed.", "multiembed.", "superembed.",
+                                    "2embed.", "vidlink.", "cloudnestra.", "cloudflare.", "challenges.cloudflare.com",
+                                    "twitch.tv", "youtube.com", "youtu.be", "youtube-nocookie.com",
+                                    "vidplay.", "filemoon.", "rabbitstream.", "megacloud.",
+                                    "kinobox.", "moviesapi.", "smashystream.", "player.vimeo.com", "vimeo.com"
                                 )
-                                val isAllowed = allowedDomains.any { destinationUrl.contains(it) } ||
-                                    destinationUrl.contains("about:blank") ||
-                                    destinationUrl.startsWith("data:")
+                                val isAllowed = (sourceHost.isNotBlank() && (host == sourceHost || host.endsWith(".$sourceHost"))) ||
+                                    allowedPrefixesOrDomains.any { token ->
+                                        if (token.endsWith(".")) {
+                                            host.contains(token)
+                                        } else {
+                                            host == token || host.endsWith(".$token")
+                                        }
+                                    }
                                 return !isAllowed
                             }
 
@@ -333,12 +393,8 @@ fun VideoPlayerView(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
-                                val requestUrl = request?.url?.toString() ?: ""
-                                val adBlockKeywords = listOf(
-                                    "google-analytics", "doubleclick", "adnxs", "popads", "popcash", "onclick",
-                                    "exoclick", "yandex", "histats", "propellerads", "adsterra", "coin-hive"
-                                )
-                                if (adBlockKeywords.any { requestUrl.contains(it) }) {
+                                val host = request?.url?.host?.lowercase() ?: ""
+                                if (adBlockHosts.any { host == it || host.endsWith(".$it") }) {
                                     return WebResourceResponse(
                                         "text/javascript",
                                         "UTF-8",
@@ -353,6 +409,9 @@ fun VideoPlayerView(
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 super.onProgressChanged(view, newProgress)
                                 loadProgress = newProgress
+                                if (newProgress >= 50) {
+                                    hasLoadError = false
+                                }
                                 if (newProgress >= 95) {
                                     isLoading = false
                                 }
@@ -369,11 +428,15 @@ fun VideoPlayerView(
                             }
                         }
 
+                        loadedSourceUrl = sanitizedUrl
                         loadUrl(sanitizedUrl)
                     }
                 },
                 update = { webView ->
-                    if (webView.url != sanitizedUrl) {
+                    if (loadedSourceUrl != sanitizedUrl) {
+                        loadedSourceUrl = sanitizedUrl
+                        isLoading = true
+                        hasLoadError = false
                         webView.loadUrl(sanitizedUrl)
                     }
                 },

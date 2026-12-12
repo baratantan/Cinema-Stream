@@ -90,6 +90,18 @@ class MovieViewModel(
             baseUrl = "https://autoembed.co",
             isMoviePattern = "{baseUrl}/movie/tmdb/{id}",
             isTvPattern = "{baseUrl}/tv/tmdb/{id}-{season}-{episode}"
+        ),
+        StreamingServer(
+            name = "سيرفر ٥ (VidSrc CC)",
+            baseUrl = "https://vidsrc.cc/v2/embed",
+            isMoviePattern = "{baseUrl}/movie/{id}",
+            isTvPattern = "{baseUrl}/tv/{id}/{season}/{episode}"
+        ),
+        StreamingServer(
+            name = "سيرفر ٦ (MultiEmbed)",
+            baseUrl = "https://multiembed.to",
+            isMoviePattern = "{baseUrl}/?video_id={id}&tmdb=1",
+            isTvPattern = "{baseUrl}/?video_id={id}&tmdb=1&s={season}&e={episode}"
         )
     )
 
