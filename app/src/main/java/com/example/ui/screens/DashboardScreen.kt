@@ -290,6 +290,18 @@ fun DashboardScreen(
                             }
                         }
 
+                        // 4b. Popular Movies Rail (/3/movie/popular)
+                        if (rails.popularMovies.isNotEmpty()) {
+                            item(key = "popular_movies_rail") {
+                                MovieHorizontalRail(
+                                    title = "الأفلام الشائعة الآن",
+                                    movies = rails.popularMovies,
+                                    onMovieClick = onMovieClick,
+                                    onSeeAllClick = { onSeeAllCategory("All") }
+                                )
+                            }
+                        }
+
                         // 5. Category Horizontal Rails
                         val sections = listOf(
                             Triple("أفلام عربية مختارة", "Arabic Movies", rails.arabicMovies),
@@ -351,6 +363,24 @@ fun DashboardScreen(
                                                 repeat(columnsCount - rowItems.size) {
                                                     Spacer(modifier = Modifier.weight(1f))
                                                 }
+                                            }
+                                        }
+                                    }
+
+                                    item {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { onSeeAllCategory(homeCategoryFilter) },
+                                                border = BorderStroke(1.dp, CinemaCrimson),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CinemaCrimson),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text("عرض جميع الصفحات في الاستكشاف", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                             }
                                         }
                                     }

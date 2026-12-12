@@ -94,7 +94,11 @@ fun AdsterraAdBanner(
                         domStorageEnabled = true
                         loadWithOverviewMode = true
                         useWideViewPort = true
-                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        setSupportMultipleWindows(false)
+                        javaScriptCanOpenWindowsAutomatically = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     }
                     
                     webViewClient = object : WebViewClient() {

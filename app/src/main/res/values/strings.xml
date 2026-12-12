@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">Cinema Stream</string>
+    <string name="splash_logo_content_description">شعار تطبيق Cinema Stream</string>
+    <string name="splash_background_content_description">خلفية سينمائية</string>
+    <string name="splash_tagline">بوابتك لعالم السينما اللامحدود</string>
+    <string name="splash_quality_badge">4K HDR • CINEMA EDITION</string>
+    <string name="splash_loading_label">جاري تهيئة تجربة المشاهدة...</string>
 </resources>

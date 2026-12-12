@@ -69,6 +69,7 @@ fun SettingsScreen(
     var defaultServerIndex by remember { mutableIntStateOf(viewModel.getDefaultServerIndex()) }
     var showServerMenu by remember { mutableStateOf(false) }
 
+    val overrideTmdbBaseUrl by viewModel.overrideTmdbBaseUrl.collectAsState()
     val overrideTmdbKey by viewModel.overrideTmdbApiKey.collectAsState()
     val overrideBannerKey by viewModel.overrideAdsterraBannerKey.collectAsState()
     val overrideBannerDomain by viewModel.overrideAdsterraBannerDomain.collectAsState()
@@ -77,6 +78,7 @@ fun SettingsScreen(
     val overrideBannerHeight by viewModel.overrideAdsterraBannerHeight.collectAsState()
     val overrideUpdateUrl by viewModel.overrideUpdateManifestUrl.collectAsState()
 
+    var inputTmdbBaseUrl by remember(overrideTmdbBaseUrl) { mutableStateOf(overrideTmdbBaseUrl) }
     var inputTmdbKey by remember(overrideTmdbKey) { mutableStateOf(overrideTmdbKey) }
     var inputBannerKey by remember(overrideBannerKey) { mutableStateOf(overrideBannerKey) }
     var inputBannerDomain by remember(overrideBannerDomain) { mutableStateOf(overrideBannerDomain) }
@@ -85,7 +87,10 @@ fun SettingsScreen(
     var inputBannerHeight by remember(overrideBannerHeight) { mutableStateOf(overrideBannerHeight) }
     var inputUpdateUrl by remember(overrideUpdateUrl) { mutableStateOf(overrideUpdateUrl) }
 
-    val isTmdbActive = inputTmdbKey.isNotBlank() || (BuildConfig.TMDB_API_KEY.isNotBlank() &&
+    val isProxyConfigured = !inputTmdbBaseUrl.contains("api.themoviedb.org", ignoreCase = true) &&
+            (inputTmdbBaseUrl.isNotBlank() || viewModel.isTmdbProxyActive())
+
+    val isTmdbActive = isProxyConfigured || inputTmdbKey.isNotBlank() || (BuildConfig.TMDB_API_KEY.isNotBlank() &&
             !BuildConfig.TMDB_API_KEY.contains("YOUR_TMDB_API_KEY") &&
             !BuildConfig.TMDB_API_KEY.contains("TMDB"))
 
@@ -485,6 +490,58 @@ fun SettingsScreen(
                 testTag = "privacy_policy_button"
             )
 
+            // Security & Anti-Tamper Shield Status Card
+            val securityReport = remember { viewModel.getSecurityReport() }
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("security_shield_card"),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                ),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, CinemaCrimson.copy(alpha = 0.25f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "درع الحماية وتشفير التطبيق",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Shield,
+                            contentDescription = null,
+                            tint = CinemaCrimson,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Text(
+                        text = buildString {
+                            append(if (securityReport.isKeystoreVaultActive) "• تشفير المفاتيح (AES-256 Keystore): مفعّل\n" else "• تشفير المفاتيح (AES-256): مهيّأ\n")
+                            append("• تشفير الاتصال (HTTPS ومنع التنصت): مفعّل\n")
+                            append(if (securityReport.isReleaseHardened) "• تعمية الأكواد (R8 Full Mode) ومنع التفكيك: مفعّل\n" else "• تعمية الأكواد (R8 Full Mode): مفعّلة في نسخة Release\n")
+                            append("• بصمة التوقيع: ${securityReport.signingFingerprintShort}")
+                        },
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Right,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+
             // Hidden Developer Mode Section (Unlocked via 5 taps on version footer)
             AnimatedVisibility(
                 visible = isDeveloperMode,
@@ -569,16 +626,28 @@ fun SettingsScreen(
                         }
                     }
 
-                    // 1. TMDB Key
+                    // 1. TMDB Custom Base URL (Worker Proxy)
                     SettingsKeyInputCard(
-                        title = "مفتاح TMDB (TMDB_API_KEY)",
-                        subtitle = "المفتاح الخاص بجلب الأفلام والمسلسلات مباشرة والبحث الفوري من قاعدة بيانات TMDB.",
-                        placeholder = "أدخل مفتاح API (مثال: a1b2c3d4...)",
+                        title = "رابط خادم TMDB المخصص (TMDB_BASE_URL)",
+                        subtitle = "الرابط الافتراضي متصل بخادمك الخاص لجلب جميع الأقسام والصفحات مباشرة.",
+                        placeholder = viewModel.getEffectiveTmdbBaseUrl(),
+                        value = inputTmdbBaseUrl,
+                        onValueChange = { inputTmdbBaseUrl = it },
+                        icon = Icons.Default.CloudDone,
+                        statusActive = isProxyConfigured,
+                        statusText = if (isProxyConfigured) "متصل بالخادم" else "افتراضي"
+                    )
+
+                    // 1b. TMDB Key
+                    SettingsKeyInputCard(
+                        title = "مفتاح TMDB الإضافي (TMDB_API_KEY)",
+                        subtitle = "اختياري عند استخدام رابط الـ Worker الخاص بك؛ مطلوب فقط عند الاتصال المباشر بـ TMDB.",
+                        placeholder = "أدخل مفتاح API (اختياري)",
                         value = inputTmdbKey,
                         onValueChange = { inputTmdbKey = it },
                         icon = Icons.Default.Key,
                         statusActive = isTmdbActive,
-                        statusText = if (isTmdbActive) "نشط ومفعّل" else "غير مفعّل"
+                        statusText = if (isProxyConfigured && inputTmdbKey.isBlank()) "يعمل عبر Proxy" else if (isTmdbActive) "نشط ومفعّل" else "غير مفعّل"
                     )
 
                     // 2. Adsterra Banner Key
@@ -699,7 +768,8 @@ fun SettingsScreen(
                                     bannerDomain = inputBannerDomain,
                                     smartLink = inputSmartLink,
                                     bannerWidth = inputBannerWidth,
-                                    bannerHeight = inputBannerHeight
+                                    bannerHeight = inputBannerHeight,
+                                    tmdbBaseUrl = inputTmdbBaseUrl
                                 )
                                 viewModel.saveUpdateManifestUrl(inputUpdateUrl)
                                 Toast.makeText(

@@ -267,7 +267,9 @@ fun VideoPlayerView(
                             javaScriptEnabled = true
                             domStorageEnabled = true
                             mediaPlaybackRequiresUserGesture = false
-                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                             setSupportMultipleWindows(false)
                             javaScriptCanOpenWindowsAutomatically = false
                         }

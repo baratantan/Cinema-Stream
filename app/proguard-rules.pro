@@ -5,33 +5,47 @@
 # Aggressive Renaming and Obfuscation
 -repackageclasses ''
 -allowaccessmodification
+-overloadaggressively
+# Rename source file attribute to hide original file paths
+-renamesourcefileattribute ProGuard
 
-# Remove debugging attributes to prevent string and structure analysis
--dontkeepattributes SourceFile,LineNumberTable
+# Strip all android.util.Log calls in release builds
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+    public static int w(...);
+    public static int e(...);
+    public static int wtf(...);
+}
 
 # Preserve Annotations for Room, Retrofit, and Moshi
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+-keepattributes *Annotation*,RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,Signature,InnerClasses,EnclosingMethod
 
 # --- Retrofit Rules ---
--keepattributes RuntimeVisibleDeclarations, RuntimeVisibleParameterAnnotations
--keepclassmembers,allowobfuscation interface * {
+-keepclassmembers,allowshrinking,allowobfuscation interface * {
     @retrofit2.http.* <methods>;
 }
+-keep,allowobfuscation,allowshrinking interface retrofit2.Call
+-keep,allowobfuscation,allowshrinking class retrofit2.Response
+-keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
 -dontwarn retrofit2.**
 
 # --- Moshi Rules ---
-# Keep generated JsonAdapters
 -keep class *JsonAdapter { *; }
 -keep class com.squareup.moshi.** { *; }
 -keep interface com.squareup.moshi.** { *; }
 -dontwarn com.squareup.moshi.**
-
-# Keep the annotated Moshi data models to allow Moshi to find their constructors and adapters
 -keep @com.squareup.moshi.JsonClass class * { *; }
+-keepclassmembers class * {
+    @com.squareup.moshi.Json <fields>;
+}
 
 # --- Kotlin Coroutines / Flow Rules ---
 -dontwarn kotlinx.coroutines.**
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
+-keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 
 # --- OkHttp Rules (Retrofit dependency) ---
 -dontwarn okhttp3.**
@@ -41,3 +55,4 @@
 # --- Room Rules ---
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.**
+

@@ -2,14 +2,18 @@ package com.example.data.remote
 
 import com.squareup.moshi.Json
 import com.squareup.moshi.JsonClass
+import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.GET
 import retrofit2.http.Path
 import retrofit2.http.Query
+import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
 data class TmdbDiscoverResponse(
+    @param:Json(name = "page") val page: Int? = null,
+    @param:Json(name = "total_pages") val totalPages: Int? = null,
     @param:Json(name = "results") val results: List<TmdbMovieResult>
 )
 
@@ -119,18 +123,39 @@ data class TmdbVideoResult(
 )
 
 interface TmdbApiService {
+    @GET("movie/popular")
+    suspend fun getPopularMovies(
+        @Query("api_key") apiKey: String? = null,
+        @Query("language") language: String = "ar",
+        @Query("page") page: Int = 1
+    ): TmdbDiscoverResponse
+
+    @GET("movie/top_rated")
+    suspend fun getTopRatedMovies(
+        @Query("api_key") apiKey: String? = null,
+        @Query("language") language: String = "ar",
+        @Query("page") page: Int = 1
+    ): TmdbDiscoverResponse
+
+    @GET("tv/popular")
+    suspend fun getPopularTv(
+        @Query("api_key") apiKey: String? = null,
+        @Query("language") language: String = "ar",
+        @Query("page") page: Int = 1
+    ): TmdbDiscoverResponse
+
     @GET("trending/all/day")
     suspend fun getTrendingAll(
-        @Query("api_key") apiKey: String,
+        @Query("api_key") apiKey: String? = null,
         @Query("language") language: String = "ar",
         @Query("page") page: Int = 1
     ): TmdbDiscoverResponse
 
     @GET("discover/movie")
     suspend fun discoverMovies(
-        @Query("api_key") apiKey: String,
-        @Query("with_original_language") originalLanguage: String?,
-        @Query("with_genres") withGenres: String?,
+        @Query("api_key") apiKey: String? = null,
+        @Query("with_original_language") originalLanguage: String? = null,
+        @Query("with_genres") withGenres: String? = null,
         @Query("sort_by") sortBy: String = "popularity.desc",
         @Query("primary_release_year") year: Int? = null,
         @Query("vote_average.gte") minRating: Double? = null,
@@ -140,9 +165,9 @@ interface TmdbApiService {
 
     @GET("discover/tv")
     suspend fun discoverTvShows(
-        @Query("api_key") apiKey: String,
-        @Query("with_original_language") originalLanguage: String?,
-        @Query("with_genres") withGenres: String?,
+        @Query("api_key") apiKey: String? = null,
+        @Query("with_original_language") originalLanguage: String? = null,
+        @Query("with_genres") withGenres: String? = null,
         @Query("sort_by") sortBy: String = "popularity.desc",
         @Query("first_air_date_year") year: Int? = null,
         @Query("vote_average.gte") minRating: Double? = null,
@@ -152,7 +177,7 @@ interface TmdbApiService {
 
     @GET("search/multi")
     suspend fun searchMulti(
-        @Query("api_key") apiKey: String,
+        @Query("api_key") apiKey: String? = null,
         @Query("query") query: String,
         @Query("language") language: String = "ar",
         @Query("page") page: Int = 1
@@ -161,14 +186,14 @@ interface TmdbApiService {
     @GET("movie/{id}")
     suspend fun getMovieDetails(
         @Path("id") id: Int,
-        @Query("api_key") apiKey: String,
+        @Query("api_key") apiKey: String? = null,
         @Query("language") language: String = "ar"
     ): TmdbMovieDetailsResponse
 
     @GET("tv/{id}")
     suspend fun getTvDetails(
         @Path("id") id: Int,
-        @Query("api_key") apiKey: String,
+        @Query("api_key") apiKey: String? = null,
         @Query("language") language: String = "ar"
     ): TmdbTvDetailsResponse
 
@@ -176,14 +201,14 @@ interface TmdbApiService {
     suspend fun getTvSeasonDetails(
         @Path("id") id: Int,
         @Path("season_number") seasonNumber: Int,
-        @Query("api_key") apiKey: String,
+        @Query("api_key") apiKey: String? = null,
         @Query("language") language: String = "ar"
     ): TmdbSeasonDetailResponse
 
     @GET("movie/{id}/similar")
     suspend fun getSimilarMovies(
         @Path("id") id: Int,
-        @Query("api_key") apiKey: String,
+        @Query("api_key") apiKey: String? = null,
         @Query("language") language: String = "ar",
         @Query("page") page: Int = 1
     ): TmdbDiscoverResponse
@@ -191,7 +216,7 @@ interface TmdbApiService {
     @GET("tv/{id}/similar")
     suspend fun getSimilarTv(
         @Path("id") id: Int,
-        @Query("api_key") apiKey: String,
+        @Query("api_key") apiKey: String? = null,
         @Query("language") language: String = "ar",
         @Query("page") page: Int = 1
     ): TmdbDiscoverResponse
@@ -199,35 +224,60 @@ interface TmdbApiService {
     @GET("movie/{id}/credits")
     suspend fun getMovieCredits(
         @Path("id") id: Int,
-        @Query("api_key") apiKey: String,
+        @Query("api_key") apiKey: String? = null,
         @Query("language") language: String = "ar"
     ): TmdbCreditsResponse
 
     @GET("tv/{id}/credits")
     suspend fun getTvCredits(
         @Path("id") id: Int,
-        @Query("api_key") apiKey: String,
+        @Query("api_key") apiKey: String? = null,
         @Query("language") language: String = "ar"
     ): TmdbCreditsResponse
 
     @GET("movie/{id}/videos")
     suspend fun getMovieVideos(
         @Path("id") id: Int,
-        @Query("api_key") apiKey: String
+        @Query("api_key") apiKey: String? = null
     ): TmdbVideosResponse
 
     @GET("tv/{id}/videos")
     suspend fun getTvVideos(
         @Path("id") id: Int,
-        @Query("api_key") apiKey: String
+        @Query("api_key") apiKey: String? = null
     ): TmdbVideosResponse
 
     companion object {
-        private const val BASE_URL = "https://api.themoviedb.org/3/"
+        const val DEFAULT_BASE_URL = "https://cinestream-tmdb.tantanporte.workers.dev/3/"
 
-        fun create(): TmdbApiService {
+        fun normalizeBaseUrl(rawUrl: String?): String {
+            val trimmed = rawUrl?.trim().orEmpty()
+            if (trimmed.isBlank()) return DEFAULT_BASE_URL
+            val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+            val threeIdx = withScheme.indexOf("/3/")
+            if (threeIdx != -1) {
+                return withScheme.substring(0, threeIdx + 3)
+            }
+            return if (withScheme.endsWith("/3")) {
+                "$withScheme/"
+            } else {
+                val base = withScheme.trimEnd('/')
+                "$base/3/"
+            }
+        }
+
+        fun create(baseUrl: String = DEFAULT_BASE_URL): TmdbApiService {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .build()
             return Retrofit.Builder()
-                .baseUrl(BASE_URL)
+                .baseUrl(normalizeBaseUrl(baseUrl))
+                .client(client)
                 .addConverterFactory(MoshiConverterFactory.create())
                 .build()
                 .create(TmdbApiService::class.java)

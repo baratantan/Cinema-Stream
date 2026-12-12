@@ -16,6 +16,9 @@ import com.example.data.model.StreamingServer
 import com.example.data.model.TrailerVideo
 import com.example.data.repository.HomeRailsData
 import com.example.data.repository.MovieRepository
+import com.example.security.AppIntegrityGuard
+import com.example.security.SecureVault
+import com.example.security.SecurityReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -201,8 +204,10 @@ class MovieViewModel(
                 } else {
                     emit(MovieUiState.Loading)
                     try {
-                        val items = repository.fetchCategoryItems(category)
-                        emit(MovieUiState.Success(items))
+                        val page1 = repository.fetchCategoryPage(category, page = 1).items
+                        val page2 = repository.fetchCategoryPage(category, page = 2).items
+                        val combined = (page1 + page2).distinctBy { it.id }
+                        emit(MovieUiState.Success(combined))
                     } catch (e: Exception) {
                         emit(MovieUiState.Error(e.message ?: "حدث خطأ غير متوقع"))
                     }
@@ -261,7 +266,7 @@ class MovieViewModel(
 
         try {
             val q = params.query.takeIf { it.isNotBlank() }
-            val items = repository.fetchCategoryItems(
+            val result = repository.fetchCategoryPage(
                 category = params.category,
                 selectedGenre = params.genre,
                 searchQuery = q,
@@ -270,13 +275,14 @@ class MovieViewModel(
                 minRating = params.minRating,
                 page = page
             )
+            val items = result.items
             if (append) {
                 val combined = (_exploreItems.value + items).distinctBy { it.id }
                 _exploreItems.value = combined
-                _hasMorePages.value = items.isNotEmpty()
+                _hasMorePages.value = result.hasMore && items.isNotEmpty()
             } else {
                 _exploreItems.value = items
-                _hasMorePages.value = items.size >= 15
+                _hasMorePages.value = result.hasMore
             }
             _explorePage.value = page
         } catch (e: Exception) {
@@ -400,7 +406,8 @@ class MovieViewModel(
     fun pickRandomMovie(): MovieItem? {
         val pool = when (val home = _homeUiState.value) {
             is HomeUiState.Success -> {
-                (home.rails.trending +
+                (home.rails.popularMovies +
+                    home.rails.trending +
                     home.rails.arabicMovies +
                     home.rails.foreignMovies +
                     home.rails.arabicSeries +
@@ -712,12 +719,19 @@ class MovieViewModel(
         prefs.edit().putBoolean("developer_mode_unlocked", false).apply()
     }
 
-    val overrideTmdbApiKey = MutableStateFlow(prefs.getString("override_tmdb_api_key", "") ?: "")
-    val overrideAdsterraBannerKey = MutableStateFlow(prefs.getString("override_adsterra_banner_key", "") ?: "")
-    val overrideAdsterraBannerDomain = MutableStateFlow(prefs.getString("override_adsterra_banner_domain", "") ?: "")
-    val overrideAdsterraSmartLink = MutableStateFlow(prefs.getString("override_adsterra_smart_link", "") ?: "")
+    val overrideTmdbBaseUrl = MutableStateFlow(SecureVault.getDecryptedString(prefs, "override_tmdb_base_url"))
+    val overrideTmdbApiKey = MutableStateFlow(SecureVault.getDecryptedString(prefs, "override_tmdb_api_key"))
+    val overrideAdsterraBannerKey = MutableStateFlow(SecureVault.getDecryptedString(prefs, "override_adsterra_banner_key"))
+    val overrideAdsterraBannerDomain = MutableStateFlow(SecureVault.getDecryptedString(prefs, "override_adsterra_banner_domain"))
+    val overrideAdsterraSmartLink = MutableStateFlow(SecureVault.getDecryptedString(prefs, "override_adsterra_smart_link"))
     val overrideAdsterraBannerWidth = MutableStateFlow(prefs.getString("override_adsterra_banner_width", "300") ?: "300")
     val overrideAdsterraBannerHeight = MutableStateFlow(prefs.getString("override_adsterra_banner_height", "250") ?: "250")
+
+    fun getEffectiveTmdbBaseUrl(): String = repository.getTmdbBaseUrl()
+
+    fun isTmdbProxyActive(): Boolean = repository.isProxyActive()
+
+    fun getSecurityReport(): SecurityReport = AppIntegrityGuard.evaluate(getApplication())
 
     fun getAdsterraBannerKey(): String {
         val override = overrideAdsterraBannerKey.value
@@ -755,17 +769,20 @@ class MovieViewModel(
         bannerDomain: String,
         smartLink: String,
         bannerWidth: String = "300",
-        bannerHeight: String = "250"
+        bannerHeight: String = "250",
+        tmdbBaseUrl: String = overrideTmdbBaseUrl.value
     ) {
+        SecureVault.putEncryptedString(prefs, "override_tmdb_base_url", tmdbBaseUrl)
+        SecureVault.putEncryptedString(prefs, "override_tmdb_api_key", tmdbKey)
+        SecureVault.putEncryptedString(prefs, "override_adsterra_banner_key", bannerKey)
+        SecureVault.putEncryptedString(prefs, "override_adsterra_banner_domain", bannerDomain)
+        SecureVault.putEncryptedString(prefs, "override_adsterra_smart_link", smartLink)
         prefs.edit().apply {
-            putString("override_tmdb_api_key", tmdbKey.trim())
-            putString("override_adsterra_banner_key", bannerKey.trim())
-            putString("override_adsterra_banner_domain", bannerDomain.trim())
-            putString("override_adsterra_smart_link", smartLink.trim())
             putString("override_adsterra_banner_width", bannerWidth.trim())
             putString("override_adsterra_banner_height", bannerHeight.trim())
             apply()
         }
+        overrideTmdbBaseUrl.value = tmdbBaseUrl.trim()
         overrideTmdbApiKey.value = tmdbKey.trim()
         overrideAdsterraBannerKey.value = bannerKey.trim()
         overrideAdsterraBannerDomain.value = bannerDomain.trim()
@@ -777,6 +794,7 @@ class MovieViewModel(
 
     fun clearKeysOverrides() {
         prefs.edit().apply {
+            remove("override_tmdb_base_url")
             remove("override_tmdb_api_key")
             remove("override_adsterra_banner_key")
             remove("override_adsterra_banner_domain")
@@ -785,6 +803,7 @@ class MovieViewModel(
             remove("override_adsterra_banner_height")
             apply()
         }
+        overrideTmdbBaseUrl.value = ""
         overrideTmdbApiKey.value = ""
         overrideAdsterraBannerKey.value = ""
         overrideAdsterraBannerDomain.value = ""
@@ -806,7 +825,7 @@ class MovieViewModel(
     private val _contentLanguage = MutableStateFlow(prefs.getString("content_language", "ar") ?: "ar")
     val contentLanguage: StateFlow<String> = _contentLanguage.asStateFlow()
 
-    val overrideUpdateManifestUrl = MutableStateFlow(prefs.getString("override_update_manifest_url", "") ?: "")
+    val overrideUpdateManifestUrl = MutableStateFlow(SecureVault.getDecryptedString(prefs, "override_update_manifest_url"))
 
     fun setDarkTheme(enabled: Boolean) {
         _isDarkTheme.value = enabled
@@ -835,7 +854,7 @@ class MovieViewModel(
     fun saveUpdateManifestUrl(url: String) {
         val clean = url.trim()
         overrideUpdateManifestUrl.value = clean
-        prefs.edit().putString("override_update_manifest_url", clean).apply()
+        SecureVault.putEncryptedString(prefs, "override_update_manifest_url", clean)
     }
 
     fun getCacheSize(): String {

@@ -11,6 +11,7 @@ import com.example.data.model.MovieItem
 import com.example.data.model.TrailerVideo
 import com.example.data.remote.TmdbApiService
 import com.example.data.remote.TmdbMovieResult
+import com.example.security.SecureVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.withContext
 
 data class HomeRailsData(
     val featured: List<MovieItem>,
+    val popularMovies: List<MovieItem>,
     val trending: List<MovieItem>,
     val arabicMovies: List<MovieItem>,
     val foreignMovies: List<MovieItem>,
@@ -28,25 +30,72 @@ data class HomeRailsData(
     val isOfflineFallback: Boolean
 )
 
+data class PaginatedMovies(
+    val items: List<MovieItem>,
+    val hasMore: Boolean
+)
+
 class MovieRepository(
     private val movieDao: MovieDao,
     private val context: Context,
-    private val apiService: TmdbApiService = TmdbApiService.create()
+    private val customApiService: TmdbApiService? = null
 ) {
     private val prefs = context.getSharedPreferences("cinema_stream_prefs", Context.MODE_PRIVATE)
 
+    @Volatile
+    private var cachedBaseUrl: String? = null
+
+    @Volatile
+    private var cachedApiService: TmdbApiService? = null
+
+    fun getTmdbBaseUrl(): String {
+        val override = SecureVault.getDecryptedString(prefs, "override_tmdb_base_url")
+        return TmdbApiService.normalizeBaseUrl(override.ifBlank { TmdbApiService.DEFAULT_BASE_URL })
+    }
+
+    private fun api(): TmdbApiService {
+        customApiService?.let { return it }
+        val targetUrl = getTmdbBaseUrl()
+        val existing = cachedApiService
+        if (existing != null && cachedBaseUrl == targetUrl) {
+            return existing
+        }
+        return synchronized(this) {
+            val current = cachedApiService
+            if (current != null && cachedBaseUrl == targetUrl) {
+                current
+            } else {
+                TmdbApiService.create(targetUrl).also {
+                    cachedBaseUrl = targetUrl
+                    cachedApiService = it
+                }
+            }
+        }
+    }
+
     private fun getApiKey(): String {
-        val override = prefs.getString("override_tmdb_api_key", "") ?: ""
+        val override = SecureVault.getDecryptedString(prefs, "override_tmdb_api_key")
         if (override.isNotBlank()) return override.trim()
         return decryptKey(BuildConfig.TMDB_API_KEY)
     }
 
-    fun isApiKeyAvailable(): Boolean {
+    private fun getOptionalApiKey(): String? {
         val key = getApiKey()
-        return key.isNotBlank() &&
+        return if (key.isNotBlank() &&
             !key.contains("YOUR_TMDB_API_KEY") &&
             !key.contains("TMDB")
+        ) {
+            key
+        } else {
+            null
+        }
     }
+
+    fun isApiKeyAvailable(): Boolean = getOptionalApiKey() != null
+
+    fun isProxyActive(): Boolean = !getTmdbBaseUrl().contains("api.themoviedb.org", ignoreCase = true)
+
+    fun canUseRemoteApi(): Boolean = isProxyActive() || isApiKeyAvailable()
 
     private fun getPreferredLanguage(): String {
         val lang = prefs.getString("content_language", "ar") ?: "ar"
@@ -148,33 +197,44 @@ class MovieRepository(
     }
 
     suspend fun fetchHomeRails(): HomeRailsData = withContext(Dispatchers.IO) {
-        if (!isApiKeyAvailable()) {
+        if (!canUseRemoteApi()) {
             return@withContext buildOfflineHomeRails(isOffline = false)
         }
 
         return@withContext try {
             supervisorScope {
-                val trendingDeferred = async { fetchTrendingItems() }
-                val arMoviesDeferred = async { fetchCategoryItems("Arabic Movies") }
-                val enMoviesDeferred = async { fetchCategoryItems("Foreign Movies") }
-                val arSeriesDeferred = async { fetchCategoryItems("Arabic Series") }
-                val enSeriesDeferred = async { fetchCategoryItems("Foreign Series") }
-                val animeDeferred = async { fetchCategoryItems("Anime") }
+                val popularDeferred = async { fetchPopularMoviesRaw(page = 1) }
+                val trendingDeferred = async { fetchTrendingItemsRaw() }
+                val arMoviesDeferred = async { fetchCategoryPage("Arabic Movies", page = 1).items }
+                val enMoviesDeferred = async { fetchCategoryPage("Foreign Movies", page = 1).items }
+                val arSeriesDeferred = async { fetchCategoryPage("Arabic Series", page = 1).items }
+                val enSeriesDeferred = async { fetchCategoryPage("Foreign Series", page = 1).items }
+                val animeDeferred = async { fetchCategoryPage("Anime", page = 1).items }
 
-                val trending = trendingDeferred.await()
+                val popularRaw = popularDeferred.await()
+                val trendingRaw = trendingDeferred.await()
+
                 val arMovies = arMoviesDeferred.await()
                 val enMovies = enMoviesDeferred.await()
                 val arSeries = arSeriesDeferred.await()
                 val enSeries = enSeriesDeferred.await()
                 val anime = animeDeferred.await()
 
-                val featuredPool = (trending.take(3) + arMovies.take(2) + enMovies.take(2))
+                if (popularRaw == null && trendingRaw == null) {
+                    return@supervisorScope buildOfflineHomeRails(isOffline = true)
+                }
+
+                val popular = popularRaw ?: OfflineCatalog.items.filter { !it.isTvShow }
+                val trending = trendingRaw ?: popular.sortedByDescending { it.rating }
+
+                val featuredPool = (popular.take(3) + trending.take(3) + arMovies.take(1))
                     .distinctBy { it.id }
-                    .take(5)
+                    .take(6)
                     .ifEmpty { OfflineCatalog.items.take(5) }
 
                 HomeRailsData(
                     featured = featuredPool,
+                    popularMovies = popular,
                     trending = trending.take(10),
                     arabicMovies = arMovies,
                     foreignMovies = enMovies,
@@ -195,6 +255,7 @@ class MovieRepository(
         val trending = all.sortedByDescending { it.rating }.take(10)
         return HomeRailsData(
             featured = all.take(5),
+            popularMovies = all.filter { !it.isTvShow },
             trending = trending,
             arabicMovies = all.filter { it.category == "Arabic Movies" },
             foreignMovies = all.filter { it.category == "Foreign Movies" },
@@ -205,27 +266,52 @@ class MovieRepository(
         )
     }
 
-    suspend fun fetchTrendingItems(): List<MovieItem> = withContext(Dispatchers.IO) {
-        if (isApiKeyAvailable()) {
-            try {
-                val response = apiService.getTrendingAll(getApiKey(), language = getPreferredLanguage())
-                val mapped = response.results
-                    .filter { it.mediaType != "person" }
-                    .mapNotNull { result ->
-                        val isTv = result.mediaType == "tv" || (result.title == null && result.name != null)
-                        val inferredCategory = when {
-                            isTv && result.originalLanguage == "ar" -> "Arabic Series"
-                            isTv && result.originalLanguage == "ja" -> "Anime"
-                            isTv -> "Foreign Series"
-                            result.originalLanguage == "ar" -> "Arabic Movies"
-                            else -> "Foreign Movies"
-                        }
-                        mapTmdbResultToMovieItem(result, inferredCategory)
+    private suspend fun fetchPopularMoviesRaw(page: Int = 1): List<MovieItem>? {
+        return try {
+            val response = api().getPopularMovies(
+                apiKey = getOptionalApiKey(),
+                language = getPreferredLanguage(),
+                page = page
+            )
+            response.results.mapNotNull { result ->
+                val cat = if (result.originalLanguage == "ar") "Arabic Movies" else "Foreign Movies"
+                mapTmdbResultToMovieItem(result, cat)
+            }.takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            Log.e("MovieRepository", "Popular movies fetch failed: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun fetchTrendingItemsRaw(): List<MovieItem>? {
+        return try {
+            val response = api().getTrendingAll(
+                apiKey = getOptionalApiKey(),
+                language = getPreferredLanguage()
+            )
+            response.results
+                .filter { it.mediaType != "person" }
+                .mapNotNull { result ->
+                    val isTv = result.mediaType == "tv" || (result.title == null && result.name != null)
+                    val inferredCategory = when {
+                        isTv && result.originalLanguage == "ar" -> "Arabic Series"
+                        isTv && result.originalLanguage == "ja" -> "Anime"
+                        isTv -> "Foreign Series"
+                        result.originalLanguage == "ar" -> "Arabic Movies"
+                        else -> "Foreign Movies"
                     }
-                if (mapped.isNotEmpty()) return@withContext mapped
-            } catch (e: Exception) {
-                Log.e("MovieRepository", "Trending fetch failed: ${e.message}")
-            }
+                    mapTmdbResultToMovieItem(result, inferredCategory)
+                }
+                .takeIf { it.isNotEmpty() }
+        } catch (e: Exception) {
+            Log.e("MovieRepository", "Trending fetch failed: ${e.message}")
+            null
+        }
+    }
+
+    suspend fun fetchTrendingItems(): List<MovieItem> = withContext(Dispatchers.IO) {
+        if (canUseRemoteApi()) {
+            fetchTrendingItemsRaw()?.let { return@withContext it }
         }
         return@withContext OfflineCatalog.items.sortedByDescending { it.rating }
     }
@@ -238,12 +324,37 @@ class MovieRepository(
         year: Int? = null,
         minRating: Double? = null,
         page: Int = 1
-    ): List<MovieItem> = withContext(Dispatchers.IO) {
+    ): List<MovieItem> = fetchCategoryPage(
+        category = category,
+        selectedGenre = selectedGenre,
+        searchQuery = searchQuery,
+        sortBy = sortBy,
+        year = year,
+        minRating = minRating,
+        page = page
+    ).items
+
+    suspend fun fetchCategoryPage(
+        category: String,
+        selectedGenre: String? = null,
+        searchQuery: String? = null,
+        sortBy: String = "popularity.desc",
+        year: Int? = null,
+        minRating: Double? = null,
+        page: Int = 1
+    ): PaginatedMovies = withContext(Dispatchers.IO) {
         val lang = getPreferredLanguage()
+        val key = getOptionalApiKey()
+
         if (!searchQuery.isNullOrBlank()) {
-            if (isApiKeyAvailable()) {
+            if (canUseRemoteApi()) {
                 try {
-                    val response = apiService.searchMulti(getApiKey(), searchQuery, language = lang, page = page)
+                    val response = api().searchMulti(
+                        apiKey = key,
+                        query = searchQuery,
+                        language = lang,
+                        page = page
+                    )
                     val items = response.results
                         .filter { it.mediaType != "person" }
                         .mapNotNull { result ->
@@ -260,12 +371,13 @@ class MovieRepository(
                         .let { list ->
                             if (minRating != null) list.filter { it.rating >= minRating } else list
                         }
-                    if (items.isNotEmpty()) return@withContext items
+                    val totalPages = response.totalPages ?: page
+                    return@withContext PaginatedMovies(items, (response.page ?: page) < totalPages)
                 } catch (e: Exception) {
                     Log.e("MovieRepository", "Search failed: ${e.message}", e)
                 }
             }
-            return@withContext if (page == 1) {
+            val offline = if (page == 1) {
                 OfflineCatalog.items.filter {
                     (it.title.contains(searchQuery, ignoreCase = true) ||
                         it.originalTitle.contains(searchQuery, ignoreCase = true) ||
@@ -275,38 +387,121 @@ class MovieRepository(
             } else {
                 emptyList()
             }
+            return@withContext PaginatedMovies(offline, false)
         }
 
         if (category == "All") {
-            if (isApiKeyAvailable()) {
+            if (canUseRemoteApi()) {
                 try {
-                    val genreId = selectedGenre?.let { getGenreId(it, false) }
-                    val response = apiService.discoverMovies(
-                        apiKey = getApiKey(),
-                        originalLanguage = null,
-                        withGenres = genreId?.toString(),
-                        sortBy = sortBy,
-                        year = year,
-                        minRating = minRating,
-                        language = lang,
-                        page = page
-                    )
-                    return@withContext response.results.mapNotNull {
-                        val cat = if (it.originalLanguage == "ar") "Arabic Movies" else "Foreign Movies"
-                        mapTmdbResultToMovieItem(it, cat)
+                    val hasCustomFilters = selectedGenre != null || year != null || minRating != null
+                    if (!hasCustomFilters && sortBy == "popularity.desc") {
+                        return@withContext supervisorScope {
+                            val moviesDef = async {
+                                runCatching { api().getPopularMovies(apiKey = key, language = lang, page = page) }.getOrNull()
+                            }
+                            val tvDef = async {
+                                runCatching { api().getPopularTv(apiKey = key, language = lang, page = page) }.getOrNull()
+                            }
+                            val mvResp = moviesDef.await()
+                            val tvResp = tvDef.await()
+
+                            if (mvResp == null && tvResp == null) {
+                                error("Both popular movies and popular tv requests failed")
+                            }
+
+                            val mvItems = mvResp?.results.orEmpty().mapNotNull {
+                                val cat = if (it.originalLanguage == "ar") "Arabic Movies" else "Foreign Movies"
+                                mapTmdbResultToMovieItem(it, cat)
+                            }
+                            val tvItems = tvResp?.results.orEmpty().mapNotNull {
+                                val cat = when (it.originalLanguage) {
+                                    "ar" -> "Arabic Series"
+                                    "ja" -> "Anime"
+                                    else -> "Foreign Series"
+                                }
+                                mapTmdbResultToMovieItem(it.copy(mediaType = "tv"), cat)
+                            }
+                            val combined = interleaveLists(mvItems, tvItems).distinctBy { it.id }
+                            val mvHasMore = mvResp != null && (mvResp.page ?: page) < (mvResp.totalPages ?: page)
+                            val tvHasMore = tvResp != null && (tvResp.page ?: page) < (tvResp.totalPages ?: page)
+                            PaginatedMovies(combined, mvHasMore || tvHasMore)
+                        }
+                    } else if (!hasCustomFilters && sortBy == "vote_average.desc") {
+                        val response = api().getTopRatedMovies(apiKey = key, language = lang, page = page)
+                        val items = response.results.mapNotNull {
+                            val cat = if (it.originalLanguage == "ar") "Arabic Movies" else "Foreign Movies"
+                            mapTmdbResultToMovieItem(it, cat)
+                        }
+                        val hasMore = (response.page ?: page) < (response.totalPages ?: page)
+                        return@withContext PaginatedMovies(items, hasMore)
+                    } else {
+                        return@withContext supervisorScope {
+                            val movieGenreId = selectedGenre?.let { getGenreId(it, false) }?.toString()
+                            val tvGenreId = selectedGenre?.let { getGenreId(it, true) }?.toString()
+                            val mvDef = async {
+                                runCatching {
+                                    api().discoverMovies(
+                                        apiKey = key,
+                                        originalLanguage = null,
+                                        withGenres = movieGenreId,
+                                        sortBy = sortBy,
+                                        year = year,
+                                        minRating = minRating,
+                                        language = lang,
+                                        page = page
+                                    )
+                                }.getOrNull()
+                            }
+                            val tvDef = async {
+                                runCatching {
+                                    api().discoverTvShows(
+                                        apiKey = key,
+                                        originalLanguage = null,
+                                        withGenres = tvGenreId,
+                                        sortBy = sortBy,
+                                        year = year,
+                                        minRating = minRating,
+                                        language = lang,
+                                        page = page
+                                    )
+                                }.getOrNull()
+                            }
+                            val mvResp = mvDef.await()
+                            val tvResp = tvDef.await()
+                            if (mvResp == null && tvResp == null) {
+                                error("Discover failed for All category")
+                            }
+                            val mvItems = mvResp?.results.orEmpty().mapNotNull {
+                                val cat = if (it.originalLanguage == "ar") "Arabic Movies" else "Foreign Movies"
+                                mapTmdbResultToMovieItem(it, cat)
+                            }
+                            val tvItems = tvResp?.results.orEmpty().mapNotNull {
+                                val cat = when (it.originalLanguage) {
+                                    "ar" -> "Arabic Series"
+                                    "ja" -> "Anime"
+                                    else -> "Foreign Series"
+                                }
+                                mapTmdbResultToMovieItem(it.copy(mediaType = "tv"), cat)
+                            }
+                            val combined = interleaveLists(mvItems, tvItems).distinctBy { it.id }
+                            val mvHasMore = mvResp != null && (mvResp.page ?: page) < (mvResp.totalPages ?: page)
+                            val tvHasMore = tvResp != null && (tvResp.page ?: page) < (tvResp.totalPages ?: page)
+                            PaginatedMovies(combined, mvHasMore || tvHasMore)
+                        }
                     }
                 } catch (e: Exception) {
-                    Log.e("MovieRepository", "All category discover failed: ${e.message}")
+                    Log.e("MovieRepository", "All category fetch failed: ${e.message}")
                 }
             }
-            return@withContext if (page == 1) {
+            val offline = if (page == 1) {
                 filterOffline(OfflineCatalog.items, null, selectedGenre, sortBy, year, minRating)
             } else {
                 emptyList()
             }
+            return@withContext PaginatedMovies(offline, false)
         }
 
-        if (isApiKeyAvailable()) {
+        if (canUseRemoteApi()) {
             try {
                 val isTv = category.contains("Series") || category.contains("Anime")
                 val genreId = selectedGenre?.let { getGenreId(it, isTv) }
@@ -324,8 +519,8 @@ class MovieRepository(
                         genreQueryString
                     }
 
-                    val response = apiService.discoverTvShows(
-                        apiKey = getApiKey(),
+                    val response = api().discoverTvShows(
+                        apiKey = key,
                         originalLanguage = originalLanguage,
                         withGenres = finalGenreQuery,
                         sortBy = sortBy,
@@ -334,13 +529,15 @@ class MovieRepository(
                         language = lang,
                         page = page
                     )
-                    return@withContext response.results.mapNotNull {
+                    val items = response.results.mapNotNull {
                         mapTmdbResultToMovieItem(it, category)
                     }
+                    val hasMore = (response.page ?: page) < (response.totalPages ?: page)
+                    return@withContext PaginatedMovies(items, hasMore)
                 } else {
                     val originalLanguage = if (category == "Arabic Movies") "ar" else "en"
-                    val response = apiService.discoverMovies(
-                        apiKey = getApiKey(),
+                    val response = api().discoverMovies(
+                        apiKey = key,
                         originalLanguage = originalLanguage,
                         withGenres = genreQueryString,
                         sortBy = sortBy,
@@ -349,20 +546,33 @@ class MovieRepository(
                         language = lang,
                         page = page
                     )
-                    return@withContext response.results.mapNotNull {
+                    val items = response.results.mapNotNull {
                         mapTmdbResultToMovieItem(it, category)
                     }
+                    val hasMore = (response.page ?: page) < (response.totalPages ?: page)
+                    return@withContext PaginatedMovies(items, hasMore)
                 }
             } catch (e: Exception) {
                 Log.e("MovieRepository", "TMDB API request failed, falling back: ${e.message}", e)
             }
         }
 
-        return@withContext if (page == 1) {
+        val offline = if (page == 1) {
             filterOffline(OfflineCatalog.items, category, selectedGenre, sortBy, year, minRating)
         } else {
             emptyList()
         }
+        return@withContext PaginatedMovies(offline, false)
+    }
+
+    private fun interleaveLists(first: List<MovieItem>, second: List<MovieItem>): List<MovieItem> {
+        val result = ArrayList<MovieItem>(first.size + second.size)
+        val maxLen = maxOf(first.size, second.size)
+        for (i in 0 until maxLen) {
+            if (i < first.size) result.add(first[i])
+            if (i < second.size) result.add(second[i])
+        }
+        return result
     }
 
     private fun filterOffline(
@@ -391,9 +601,9 @@ class MovieRepository(
     }
 
     suspend fun getShowDetails(tmdbId: Int): Pair<Int, List<Int>> = withContext(Dispatchers.IO) {
-        if (isApiKeyAvailable()) {
+        if (canUseRemoteApi()) {
             try {
-                val details = apiService.getTvDetails(tmdbId, getApiKey())
+                val details = api().getTvDetails(tmdbId, getOptionalApiKey(), language = getPreferredLanguage())
                 val validSeasons = details.seasons?.filter { it.seasonNumber > 0 } ?: emptyList()
                 val totalSeasons = validSeasons.size.coerceAtLeast(details.numberOfSeasons ?: 1)
                 val episodes = if (validSeasons.isNotEmpty()) {
@@ -417,10 +627,10 @@ class MovieRepository(
         seasonNumber: Int,
         fallbackCount: Int
     ): List<EpisodeItem> = withContext(Dispatchers.IO) {
-        if (isApiKeyAvailable()) {
+        if (canUseRemoteApi()) {
             try {
                 val lang = getPreferredLanguage()
-                val response = apiService.getTvSeasonDetails(tmdbId, seasonNumber, getApiKey(), language = lang)
+                val response = api().getTvSeasonDetails(tmdbId, seasonNumber, getOptionalApiKey(), language = lang)
                 val episodes = response.episodes.orEmpty().map {
                     EpisodeItem(
                         episodeNumber = it.episodeNumber,
@@ -447,13 +657,14 @@ class MovieRepository(
     }
 
     suspend fun fetchSimilarItems(movie: MovieItem): List<MovieItem> = withContext(Dispatchers.IO) {
-        if (isApiKeyAvailable()) {
+        if (canUseRemoteApi()) {
             try {
                 val lang = getPreferredLanguage()
+                val key = getOptionalApiKey()
                 val response = if (movie.isTvShow) {
-                    apiService.getSimilarTv(movie.tmdbId, getApiKey(), language = lang)
+                    api().getSimilarTv(movie.tmdbId, key, language = lang)
                 } else {
-                    apiService.getSimilarMovies(movie.tmdbId, getApiKey(), language = lang)
+                    api().getSimilarMovies(movie.tmdbId, key, language = lang)
                 }
                 val mapped = response.results.mapNotNull {
                     mapTmdbResultToMovieItem(it, movie.category)
@@ -469,13 +680,14 @@ class MovieRepository(
     }
 
     suspend fun fetchCastMembers(tmdbId: Int, isTvShow: Boolean): List<CastMember> = withContext(Dispatchers.IO) {
-        if (!isApiKeyAvailable()) return@withContext emptyList()
+        if (!canUseRemoteApi()) return@withContext emptyList()
         return@withContext try {
             val lang = getPreferredLanguage()
+            val key = getOptionalApiKey()
             val response = if (isTvShow) {
-                apiService.getTvCredits(tmdbId, getApiKey(), language = lang)
+                api().getTvCredits(tmdbId, key, language = lang)
             } else {
-                apiService.getMovieCredits(tmdbId, getApiKey(), language = lang)
+                api().getMovieCredits(tmdbId, key, language = lang)
             }
             response.cast.orEmpty()
                 .sortedBy { it.order ?: Int.MAX_VALUE }
@@ -496,12 +708,13 @@ class MovieRepository(
     }
 
     suspend fun fetchTrailerVideo(tmdbId: Int, isTvShow: Boolean): TrailerVideo? = withContext(Dispatchers.IO) {
-        if (!isApiKeyAvailable()) return@withContext null
+        if (!canUseRemoteApi()) return@withContext null
         return@withContext try {
+            val key = getOptionalApiKey()
             val response = if (isTvShow) {
-                apiService.getTvVideos(tmdbId, getApiKey())
+                api().getTvVideos(tmdbId, key)
             } else {
-                apiService.getMovieVideos(tmdbId, getApiKey())
+                api().getMovieVideos(tmdbId, key)
             }
             val youtubeVideos = response.results.orEmpty()
                 .filter { it.site.equals("YouTube", ignoreCase = true) && !it.key.isNullOrBlank() }
@@ -534,12 +747,13 @@ class MovieRepository(
     ): MovieItem? = withContext(Dispatchers.IO) {
         val offlineMatch = OfflineCatalog.items.find { it.tmdbId == tmdbId && it.isTvShow == isTvShow }
         val lang = getPreferredLanguage()
-        if (isApiKeyAvailable()) {
+        val key = getOptionalApiKey()
+        if (canUseRemoteApi()) {
             try {
                 if (isTvShow) {
-                    val tv = apiService.getTvDetails(tmdbId, getApiKey(), language = lang)
+                    val tv = api().getTvDetails(tmdbId, key, language = lang)
                     val fallbackEn = if (lang == "ar" && tv.overview.isNullOrBlank()) {
-                        try { apiService.getTvDetails(tmdbId, getApiKey(), language = "en-US") } catch (_: Exception) { null }
+                        try { api().getTvDetails(tmdbId, key, language = "en-US") } catch (_: Exception) { null }
                     } else null
                     val validSeasons = tv.seasons?.filter { it.seasonNumber > 0 }.orEmpty()
                     return@withContext MovieItem(
@@ -564,9 +778,9 @@ class MovieRepository(
                         runtimeMinutes = tv.episodeRunTime?.firstOrNull()
                     )
                 } else {
-                    val mv = apiService.getMovieDetails(tmdbId, getApiKey(), language = lang)
+                    val mv = api().getMovieDetails(tmdbId, key, language = lang)
                     val fallbackEn = if (lang == "ar" && mv.overview.isNullOrBlank()) {
-                        try { apiService.getMovieDetails(tmdbId, getApiKey(), language = "en-US") } catch (_: Exception) { null }
+                        try { api().getMovieDetails(tmdbId, key, language = "en-US") } catch (_: Exception) { null }
                     } else null
                     return@withContext MovieItem(
                         id = tmdbId.toString(),
