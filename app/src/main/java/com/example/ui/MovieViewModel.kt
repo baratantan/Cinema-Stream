@@ -1,19 +1,29 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.local.AppDatabase
 import com.example.data.local.WatchHistoryEntity
+import com.example.data.model.CastMember
+import com.example.data.model.EpisodeItem
 import com.example.data.model.MovieItem
 import com.example.data.model.StreamingServer
+import com.example.data.model.TrailerVideo
+import com.example.data.repository.HomeRailsData
 import com.example.data.repository.MovieRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
 
 sealed interface MovieUiState {
     object Loading : MovieUiState
@@ -21,13 +31,21 @@ sealed interface MovieUiState {
     data class Error(val message: String) : MovieUiState
 }
 
+sealed interface HomeUiState {
+    object Loading : HomeUiState
+    data class Success(val rails: HomeRailsData) : HomeUiState
+    data class Error(val message: String) : HomeUiState
+}
+
 class MovieViewModel(
     application: Application,
     private val repository: MovieRepository
 ) : AndroidViewModel(application) {
 
-    // Main Sections: Arabic Movies, Foreign Movies, Arabic Series, Foreign Series, Anime
+    private val prefs = application.getSharedPreferences("cinema_stream_prefs", Context.MODE_PRIVATE)
+
     val categories = listOf(
+        "All",
         "Arabic Movies",
         "Foreign Movies",
         "Arabic Series",
@@ -35,7 +53,6 @@ class MovieViewModel(
         "Anime"
     )
 
-    // Sidebar/Filter genres
     val genres = listOf(
         "Action",
         "Romance",
@@ -46,7 +63,6 @@ class MovieViewModel(
         "Mystery"
     )
 
-    // Predefined scraping servers for automated stream switching
     val streamingServers = listOf(
         StreamingServer(
             name = "سيرفر ١ (VidSrc TO)",
@@ -74,8 +90,18 @@ class MovieViewModel(
         )
     )
 
-    // Mutable states
-    private val _currentCategory = MutableStateFlow(categories[0])
+    // --- Home State ---
+    private val _homeCategoryFilter = MutableStateFlow("All")
+    val homeCategoryFilter: StateFlow<String> = _homeCategoryFilter.asStateFlow()
+
+    private val _homeUiState = MutableStateFlow<HomeUiState>(HomeUiState.Loading)
+    val homeUiState: StateFlow<HomeUiState> = _homeUiState.asStateFlow()
+
+    private val _isRefreshingHome = MutableStateFlow(false)
+    val isRefreshingHome: StateFlow<Boolean> = _isRefreshingHome.asStateFlow()
+
+    // --- Explore & Search State ---
+    private val _currentCategory = MutableStateFlow("All")
     val currentCategory: StateFlow<String> = _currentCategory.asStateFlow()
 
     private val _selectedGenre = MutableStateFlow<String?>(null)
@@ -84,19 +110,62 @@ class MovieViewModel(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _selectedServer = MutableStateFlow(streamingServers[0])
+    private val _sortBy = MutableStateFlow("popularity.desc")
+    val sortBy: StateFlow<String> = _sortBy.asStateFlow()
+
+    private val _selectedYear = MutableStateFlow<Int?>(null)
+    val selectedYear: StateFlow<Int?> = _selectedYear.asStateFlow()
+
+    private val _minRating = MutableStateFlow<Double?>(null)
+    val minRating: StateFlow<Double?> = _minRating.asStateFlow()
+
+    private val _explorePage = MutableStateFlow(1)
+    private val _exploreItems = MutableStateFlow<List<MovieItem>>(emptyList())
+    private val _isExploreLoading = MutableStateFlow(false)
+    val isExploreLoading: StateFlow<Boolean> = _isExploreLoading.asStateFlow()
+    private val _isLoadingMore = MutableStateFlow(false)
+    val isLoadingMore: StateFlow<Boolean> = _isLoadingMore.asStateFlow()
+    private val _hasMorePages = MutableStateFlow(true)
+    val hasMorePages: StateFlow<Boolean> = _hasMorePages.asStateFlow()
+    private val _exploreError = MutableStateFlow<String?>(null)
+    val exploreError: StateFlow<String?> = _exploreError.asStateFlow()
+
+    val exploreItems: StateFlow<List<MovieItem>> = _exploreItems.asStateFlow()
+
+    private val _recentSearches = MutableStateFlow(loadRecentSearches())
+    val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
+    // --- Player & Detail State ---
+    private val savedServerIndex = prefs.getInt("default_server_index", 0).coerceIn(0, streamingServers.lastIndex)
+    private val _selectedServer = MutableStateFlow(streamingServers[savedServerIndex])
     val selectedServer: StateFlow<StreamingServer> = _selectedServer.asStateFlow()
 
-    // Active screen / overlay
     private val _selectedMovie = MutableStateFlow<MovieItem?>(null)
     val selectedMovie: StateFlow<MovieItem?> = _selectedMovie.asStateFlow()
 
-    // Episodes detail state for the selected TV series/anime
     private val _tvSeasonsCount = MutableStateFlow(1)
     val tvSeasonsCount: StateFlow<Int> = _tvSeasonsCount.asStateFlow()
 
     private val _tvEpisodesInSeasons = MutableStateFlow<List<Int>>(listOf(10))
     val tvEpisodesInSeasons: StateFlow<List<Int>> = _tvEpisodesInSeasons.asStateFlow()
+
+    private val _seasonEpisodes = MutableStateFlow<List<EpisodeItem>>(emptyList())
+    val seasonEpisodes: StateFlow<List<EpisodeItem>> = _seasonEpisodes.asStateFlow()
+
+    private val _isEpisodesLoading = MutableStateFlow(false)
+    val isEpisodesLoading: StateFlow<Boolean> = _isEpisodesLoading.asStateFlow()
+
+    private val _similarMovies = MutableStateFlow<List<MovieItem>>(emptyList())
+    val similarMovies: StateFlow<List<MovieItem>> = _similarMovies.asStateFlow()
+
+    private val _castMembers = MutableStateFlow<List<CastMember>>(emptyList())
+    val castMembers: StateFlow<List<CastMember>> = _castMembers.asStateFlow()
+
+    private val _trailerVideo = MutableStateFlow<TrailerVideo?>(null)
+    val trailerVideo: StateFlow<TrailerVideo?> = _trailerVideo.asStateFlow()
+
+    private val _isPlayingTrailer = MutableStateFlow(false)
+    val isPlayingTrailer: StateFlow<Boolean> = _isPlayingTrailer.asStateFlow()
 
     private val _currentSeason = MutableStateFlow(1)
     val currentSeason: StateFlow<Int> = _currentSeason.asStateFlow()
@@ -107,39 +176,167 @@ class MovieViewModel(
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
-    // Reactive Watchlist and History flows from Room database
     val watchlist: StateFlow<List<WatchHistoryEntity>> = repository.watchlist
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val watchHistory: StateFlow<List<WatchHistoryEntity>> = repository.watchHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Movie list UI state
+    private val _refreshTrigger = MutableStateFlow(0)
+
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     val uiState: StateFlow<MovieUiState> = combine(
-        _currentCategory,
-        _selectedGenre,
-        _searchQuery.debounce(300)
-    ) { category, genre, query ->
-        Triple(category, genre, query)
-    }.flatMapLatest { (category, genre, query) ->
-        flow {
-            emit(MovieUiState.Loading)
-            try {
-                val q = if (query.isBlank()) null else query
-                val items = repository.fetchCategoryItems(category, genre, q)
-                emit(MovieUiState.Success(items))
-            } catch (e: Exception) {
-                emit(MovieUiState.Error(e.message ?: "An error occurred"))
+        _homeCategoryFilter,
+        _refreshTrigger
+    ) { category, _ -> category }
+        .flatMapLatest { category ->
+            flow {
+                if (category == "All") {
+                    val current = _homeUiState.value
+                    if (current is HomeUiState.Success) {
+                        emit(MovieUiState.Success(current.rails.featured))
+                    } else {
+                        emit(MovieUiState.Loading)
+                    }
+                } else {
+                    emit(MovieUiState.Loading)
+                    try {
+                        val items = repository.fetchCategoryItems(category)
+                        emit(MovieUiState.Success(items))
+                    } catch (e: Exception) {
+                        emit(MovieUiState.Error(e.message ?: "حدث خطأ غير متوقع"))
+                    }
+                }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MovieUiState.Loading)
+
+    init {
+        refreshHome()
+        observeExploreFilters()
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun observeExploreFilters() {
+        viewModelScope.launch {
+            combine<Any?, ExploreFilterParams>(
+                _currentCategory,
+                _selectedGenre,
+                _searchQuery.debounce(350),
+                _sortBy,
+                _selectedYear,
+                _minRating,
+                _refreshTrigger
+            ) { values ->
+                val cat = values[0] as String
+                val genre = values[1] as String?
+                val query = values[2] as String
+                val sort = values[3] as String
+                val year = values[4] as Int?
+                val rating = values[5] as Double?
+                ExploreFilterParams(cat, genre, query, sort, year, rating)
+            }.collectLatest { params ->
+                loadExplorePage(params, page = 1, append = false)
             }
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MovieUiState.Loading)
+    }
 
-    // Setters
+    private data class ExploreFilterParams(
+        val category: String,
+        val genre: String?,
+        val query: String,
+        val sortBy: String,
+        val year: Int?,
+        val minRating: Double?
+    )
+
+    private suspend fun loadExplorePage(params: ExploreFilterParams, page: Int, append: Boolean) {
+        if (append) {
+            _isLoadingMore.value = true
+        } else {
+            _isExploreLoading.value = true
+            _exploreError.value = null
+            _explorePage.value = 1
+            _hasMorePages.value = true
+        }
+
+        try {
+            val q = params.query.takeIf { it.isNotBlank() }
+            val items = repository.fetchCategoryItems(
+                category = params.category,
+                selectedGenre = params.genre,
+                searchQuery = q,
+                sortBy = params.sortBy,
+                year = params.year,
+                minRating = params.minRating,
+                page = page
+            )
+            if (append) {
+                val combined = (_exploreItems.value + items).distinctBy { it.id }
+                _exploreItems.value = combined
+                _hasMorePages.value = items.isNotEmpty()
+            } else {
+                _exploreItems.value = items
+                _hasMorePages.value = items.size >= 15
+            }
+            _explorePage.value = page
+        } catch (e: Exception) {
+            if (!append) {
+                _exploreError.value = e.message ?: "تعذر تحميل النتائج"
+            }
+        } finally {
+            _isExploreLoading.value = false
+            _isLoadingMore.value = false
+        }
+    }
+
+    fun loadMoreExplore() {
+        if (_isExploreLoading.value || _isLoadingMore.value || !_hasMorePages.value) return
+        val nextPage = _explorePage.value + 1
+        val params = ExploreFilterParams(
+            category = _currentCategory.value,
+            genre = _selectedGenre.value,
+            query = _searchQuery.value,
+            sortBy = _sortBy.value,
+            year = _selectedYear.value,
+            minRating = _minRating.value
+        )
+        viewModelScope.launch {
+            loadExplorePage(params, page = nextPage, append = true)
+        }
+    }
+
+    fun refreshHome(isUserPull: Boolean = false) {
+        viewModelScope.launch {
+            if (isUserPull && _homeUiState.value is HomeUiState.Success) {
+                _isRefreshingHome.value = true
+            } else {
+                _homeUiState.value = HomeUiState.Loading
+            }
+            try {
+                val rails = repository.fetchHomeRails()
+                _homeUiState.value = HomeUiState.Success(rails)
+                _refreshTrigger.value += 1
+            } catch (e: Exception) {
+                if (!isUserPull || _homeUiState.value !is HomeUiState.Success) {
+                    _homeUiState.value = HomeUiState.Error(e.message ?: "تعذر الاتصال بالخادم")
+                }
+            } finally {
+                _isRefreshingHome.value = false
+            }
+        }
+    }
+
+    fun retryExplore() {
+        _refreshTrigger.value += 1
+    }
+
+    fun setHomeCategoryFilter(category: String) {
+        _homeCategoryFilter.value = category
+    }
+
     fun setCategory(category: String) {
         _currentCategory.value = category
-        _selectedGenre.value = null // Reset genre filter when switching tabs
-        _selectedMovie.value = null
+        _selectedGenre.value = null
     }
 
     fun selectGenre(genre: String?) {
@@ -150,25 +347,127 @@ class MovieViewModel(
         _searchQuery.value = query
     }
 
+    fun commitSearchQuery(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        val current = _recentSearches.value.toMutableList()
+        current.remove(clean)
+        current.add(0, clean)
+        val updated = current.take(8)
+        _recentSearches.value = updated
+        saveRecentSearches(updated)
+    }
+
+    fun removeRecentSearch(query: String) {
+        val updated = _recentSearches.value.filterNot { it == query }
+        _recentSearches.value = updated
+        saveRecentSearches(updated)
+    }
+
+    fun clearRecentSearches() {
+        _recentSearches.value = emptyList()
+        saveRecentSearches(emptyList())
+    }
+
+    fun setSortBy(sort: String) {
+        _sortBy.value = sort
+    }
+
+    fun setSelectedYear(year: Int?) {
+        _selectedYear.value = year
+    }
+
+    fun setMinRating(rating: Double?) {
+        _minRating.value = rating
+    }
+
+    fun resetExploreFilters() {
+        _currentCategory.value = "All"
+        _selectedGenre.value = null
+        _searchQuery.value = ""
+        _sortBy.value = "popularity.desc"
+        _selectedYear.value = null
+        _minRating.value = null
+    }
+
+    fun openCategoryInExplore(category: String) {
+        _currentCategory.value = category
+        _selectedGenre.value = null
+        _searchQuery.value = ""
+        _minRating.value = null
+    }
+
+    fun pickRandomMovie(): MovieItem? {
+        val pool = when (val home = _homeUiState.value) {
+            is HomeUiState.Success -> {
+                (home.rails.trending +
+                    home.rails.arabicMovies +
+                    home.rails.foreignMovies +
+                    home.rails.arabicSeries +
+                    home.rails.foreignSeries +
+                    home.rails.anime).distinctBy { it.id }
+            }
+            else -> repository.getOfflineCatalog()
+        }.ifEmpty { repository.getOfflineCatalog() }
+
+        val currentId = _selectedMovie.value?.id
+        val candidates = pool.filterNot { it.id == currentId }.ifEmpty { pool }
+        return candidates.randomOrNull()
+    }
+
+    private fun loadRecentSearches(): List<String> {
+        val raw = prefs.getString("recent_searches", "") ?: ""
+        return if (raw.isBlank()) emptyList() else raw.split("||").filter { it.isNotBlank() }
+    }
+
+    private fun saveRecentSearches(items: List<String>) {
+        prefs.edit().putString("recent_searches", items.joinToString("||")).apply()
+    }
+
     fun selectMovie(movie: MovieItem?) {
         _selectedMovie.value = movie
         _isPlaying.value = false
+        _isPlayingTrailer.value = false
+        _similarMovies.value = emptyList()
+        _seasonEpisodes.value = emptyList()
+        _castMembers.value = emptyList()
+        _trailerVideo.value = null
+
         if (movie != null) {
             _currentSeason.value = 1
             _currentEpisode.value = 1
+
+            viewModelScope.launch {
+                _similarMovies.value = repository.fetchSimilarItems(movie)
+            }
+            viewModelScope.launch {
+                _castMembers.value = repository.fetchCastMembers(movie.tmdbId, movie.isTvShow)
+            }
+            viewModelScope.launch {
+                _trailerVideo.value = repository.fetchTrailerVideo(movie.tmdbId, movie.isTvShow)
+            }
+            viewModelScope.launch {
+                val enriched = repository.fetchMovieFullDetails(movie.tmdbId, movie.isTvShow, movie.category)
+                if (enriched != null && _selectedMovie.value?.tmdbId == movie.tmdbId) {
+                    _selectedMovie.value = enriched
+                }
+            }
+
             if (movie.isTvShow) {
                 viewModelScope.launch {
                     val details = repository.getShowDetails(movie.tmdbId)
                     _tvSeasonsCount.value = details.first
                     _tvEpisodesInSeasons.value = details.second
-                    
-                    // Check if there's any watch progress to resume
+
                     val progressId = "${movie.tmdbId}_tv"
                     val history = repository.observeWatchHistoryById(progressId).firstOrNull()
-                    if (history != null) {
-                        _currentSeason.value = history.lastWatchedSeason
-                        _currentEpisode.value = history.lastWatchedEpisode
-                    }
+                    val targetSeason = history?.lastWatchedSeason?.coerceIn(1, details.first) ?: 1
+                    val maxEp = details.second.getOrNull(targetSeason - 1) ?: 10
+                    val targetEpisode = history?.lastWatchedEpisode?.coerceIn(1, maxEp) ?: 1
+
+                    _currentSeason.value = targetSeason
+                    _currentEpisode.value = targetEpisode
+                    loadSeasonEpisodes(movie.tmdbId, targetSeason, maxEp)
                 }
             } else {
                 viewModelScope.launch {
@@ -183,20 +482,149 @@ class MovieViewModel(
         }
     }
 
+    fun resumeMovie(movie: MovieItem, season: Int, episode: Int) {
+        _selectedMovie.value = movie
+        _currentSeason.value = season
+        _currentEpisode.value = episode
+        _isPlayingTrailer.value = false
+        _isPlaying.value = true
+        _castMembers.value = emptyList()
+        _trailerVideo.value = null
+
+        viewModelScope.launch {
+            _similarMovies.value = repository.fetchSimilarItems(movie)
+        }
+        viewModelScope.launch {
+            _castMembers.value = repository.fetchCastMembers(movie.tmdbId, movie.isTvShow)
+        }
+        viewModelScope.launch {
+            _trailerVideo.value = repository.fetchTrailerVideo(movie.tmdbId, movie.isTvShow)
+        }
+
+        if (movie.isTvShow) {
+            viewModelScope.launch {
+                val details = repository.getShowDetails(movie.tmdbId)
+                _tvSeasonsCount.value = details.first
+                _tvEpisodesInSeasons.value = details.second
+                val maxEp = details.second.getOrNull(season - 1) ?: 10
+                loadSeasonEpisodes(movie.tmdbId, season, maxEp)
+            }
+        }
+
+        viewModelScope.launch {
+            val enriched = repository.fetchMovieFullDetails(movie.tmdbId, movie.isTvShow, movie.category)
+            if (enriched != null && _selectedMovie.value?.tmdbId == movie.tmdbId) {
+                _selectedMovie.value = enriched
+            }
+        }
+
+        viewModelScope.launch {
+            repository.saveWatchProgress(
+                tmdbId = movie.tmdbId,
+                title = movie.title,
+                posterPath = movie.posterPath,
+                category = movie.category,
+                isTvShow = movie.isTvShow,
+                season = season,
+                episode = episode
+            )
+        }
+    }
+
+    fun openFromLibrary(entity: WatchHistoryEntity, onReady: (MovieItem) -> Unit) {
+        val fallback = MovieItem(
+            id = entity.id,
+            tmdbId = entity.tmdbId,
+            title = entity.title,
+            originalTitle = "",
+            overview = "عمل مضاف إلى مكتبتك الخاصة.",
+            posterPath = entity.posterPath,
+            backdropPath = entity.posterPath,
+            category = entity.category,
+            genres = listOf("Drama"),
+            rating = 8.0,
+            releaseDate = "",
+            isTvShow = entity.isTvShow,
+            isArabic = entity.category.contains("Arabic")
+        )
+        selectMovie(fallback)
+        onReady(fallback)
+        viewModelScope.launch {
+            val enriched = repository.fetchMovieFullDetails(entity.tmdbId, entity.isTvShow, entity.category)
+            if (enriched != null && _selectedMovie.value?.tmdbId == entity.tmdbId) {
+                _selectedMovie.value = enriched
+            }
+        }
+    }
+
+    private fun loadSeasonEpisodes(tmdbId: Int, seasonNumber: Int, fallbackCount: Int) {
+        viewModelScope.launch {
+            _isEpisodesLoading.value = true
+            _seasonEpisodes.value = repository.fetchSeasonEpisodes(tmdbId, seasonNumber, fallbackCount)
+            _isEpisodesLoading.value = false
+        }
+    }
+
     fun setSeason(season: Int) {
         _currentSeason.value = season
         _currentEpisode.value = 1
+        val movie = _selectedMovie.value ?: return
+        val maxEp = _tvEpisodesInSeasons.value.getOrNull(season - 1) ?: 10
+        loadSeasonEpisodes(movie.tmdbId, season, maxEp)
     }
 
     fun setEpisode(episode: Int) {
         _currentEpisode.value = episode
     }
 
+    val hasNextEpisode: StateFlow<Boolean> = combine(
+        _selectedMovie,
+        _currentSeason,
+        _currentEpisode,
+        _tvSeasonsCount,
+        _tvEpisodesInSeasons
+    ) { movie, season, episode, totalSeasons, epsPerSeason ->
+        if (movie == null || !movie.isTvShow) return@combine false
+        val maxEpInSeason = epsPerSeason.getOrNull(season - 1) ?: 10
+        episode < maxEpInSeason || season < totalSeasons
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun nextEpisode(): Boolean {
+        val movie = _selectedMovie.value ?: return false
+        if (!movie.isTvShow) return false
+        val maxEpInSeason = _tvEpisodesInSeasons.value.getOrNull(_currentSeason.value - 1) ?: 10
+        return if (_currentEpisode.value < maxEpInSeason) {
+            _currentEpisode.value += 1
+            startPlaying()
+            true
+        } else if (_currentSeason.value < _tvSeasonsCount.value) {
+            val nextSeason = _currentSeason.value + 1
+            _currentSeason.value = nextSeason
+            _currentEpisode.value = 1
+            val nextMaxEp = _tvEpisodesInSeasons.value.getOrNull(nextSeason - 1) ?: 10
+            loadSeasonEpisodes(movie.tmdbId, nextSeason, nextMaxEp)
+            startPlaying()
+            true
+        } else {
+            false
+        }
+    }
+
     fun selectServer(server: StreamingServer) {
         _selectedServer.value = server
     }
 
+    fun setDefaultServerIndex(index: Int) {
+        val safeIdx = index.coerceIn(0, streamingServers.lastIndex)
+        prefs.edit().putInt("default_server_index", safeIdx).apply()
+        _selectedServer.value = streamingServers[safeIdx]
+    }
+
+    fun getDefaultServerIndex(): Int =
+        prefs.getInt("default_server_index", 0).coerceIn(0, streamingServers.lastIndex)
+
     fun startPlaying() {
+        _isPlayingTrailer.value = false
         _isPlaying.value = true
         val movie = _selectedMovie.value ?: return
         viewModelScope.launch {
@@ -212,15 +640,21 @@ class MovieViewModel(
         }
     }
 
+    fun startPlayingTrailer() {
+        if (_trailerVideo.value != null) {
+            _isPlayingTrailer.value = true
+            _isPlaying.value = true
+        }
+    }
+
     fun stopPlaying() {
         _isPlaying.value = false
+        _isPlayingTrailer.value = false
     }
 
     fun toggleWatchlist(movie: MovieItem) {
         viewModelScope.launch {
             repository.toggleWatchlist(movie)
-            // Refresh detail status by emitting or letting Flow handle it
-            // Watch history update will be caught by compose UI observing Room Flow
         }
     }
 
@@ -229,8 +663,12 @@ class MovieViewModel(
         return repository.observeWatchHistoryById(id).map { it?.isWatchlist == true }
     }
 
-    fun getOfflineCatalog(): List<MovieItem> {
-        return repository.getOfflineCatalog()
+    fun getOfflineCatalog(): List<MovieItem> = repository.getOfflineCatalog()
+
+    fun removeFromWatchlist(id: String) {
+        viewModelScope.launch {
+            repository.removeFromWatchlistOnly(id)
+        }
     }
 
     fun deleteHistoryItem(id: String) {
@@ -239,9 +677,13 @@ class MovieViewModel(
         }
     }
 
-    // --- Settings and Preferences Logic ---
-    private val prefs = application.getSharedPreferences("cinema_stream_prefs", android.content.Context.MODE_PRIVATE)
+    fun clearWatchHistory() {
+        viewModelScope.launch {
+            repository.clearAllHistory()
+        }
+    }
 
+    // --- Settings, Preferences, Developer Mode & Keys ---
     private fun decryptKey(rawKey: String): String {
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) return ""
@@ -257,7 +699,19 @@ class MovieViewModel(
         return trimmed
     }
 
-    // --- Dynamic API Keys Overrides ---
+    private val _isDeveloperMode = MutableStateFlow(prefs.getBoolean("developer_mode_unlocked", false))
+    val isDeveloperMode: StateFlow<Boolean> = _isDeveloperMode.asStateFlow()
+
+    fun unlockDeveloperMode() {
+        _isDeveloperMode.value = true
+        prefs.edit().putBoolean("developer_mode_unlocked", true).apply()
+    }
+
+    fun lockDeveloperMode() {
+        _isDeveloperMode.value = false
+        prefs.edit().putBoolean("developer_mode_unlocked", false).apply()
+    }
+
     val overrideTmdbApiKey = MutableStateFlow(prefs.getString("override_tmdb_api_key", "") ?: "")
     val overrideAdsterraBannerKey = MutableStateFlow(prefs.getString("override_adsterra_banner_key", "") ?: "")
     val overrideAdsterraBannerDomain = MutableStateFlow(prefs.getString("override_adsterra_banner_domain", "") ?: "")
@@ -268,35 +722,31 @@ class MovieViewModel(
     fun getAdsterraBannerKey(): String {
         val override = overrideAdsterraBannerKey.value
         if (override.isNotBlank()) return override.trim()
-        return decryptKey(com.example.BuildConfig.ADSTERRA_BANNER_KEY)
+        return decryptKey(BuildConfig.ADSTERRA_BANNER_KEY)
     }
 
     fun getAdsterraBannerDomain(): String {
         val override = overrideAdsterraBannerDomain.value
         if (override.isNotBlank()) return override.trim()
-        return decryptKey(com.example.BuildConfig.ADSTERRA_BANNER_DOMAIN)
+        return decryptKey(BuildConfig.ADSTERRA_BANNER_DOMAIN)
     }
 
     fun getAdsterraBannerWidth(): Int {
         val override = overrideAdsterraBannerWidth.value
-        if (override.isNotBlank()) {
-            return override.toIntOrNull() ?: 300
-        }
-        return try { com.example.BuildConfig.ADSTERRA_BANNER_WIDTH.toInt() } catch (e: Exception) { 300 }
+        if (override.isNotBlank()) return override.toIntOrNull() ?: 300
+        return try { BuildConfig.ADSTERRA_BANNER_WIDTH.toInt() } catch (e: Exception) { 300 }
     }
 
     fun getAdsterraBannerHeight(): Int {
         val override = overrideAdsterraBannerHeight.value
-        if (override.isNotBlank()) {
-            return override.toIntOrNull() ?: 250
-        }
-        return try { com.example.BuildConfig.ADSTERRA_BANNER_HEIGHT.toInt() } catch (e: Exception) { 250 }
+        if (override.isNotBlank()) return override.toIntOrNull() ?: 250
+        return try { BuildConfig.ADSTERRA_BANNER_HEIGHT.toInt() } catch (e: Exception) { 250 }
     }
 
     fun getAdsterraSmartLink(): String {
         val override = overrideAdsterraSmartLink.value
         if (override.isNotBlank()) return override.trim()
-        return decryptKey(com.example.BuildConfig.ADSTERRA_SMART_LINK)
+        return decryptKey(BuildConfig.ADSTERRA_SMART_LINK)
     }
 
     fun saveKeysOverrides(
@@ -322,6 +772,7 @@ class MovieViewModel(
         overrideAdsterraSmartLink.value = smartLink.trim()
         overrideAdsterraBannerWidth.value = bannerWidth.trim()
         overrideAdsterraBannerHeight.value = bannerHeight.trim()
+        refreshHome()
     }
 
     fun clearKeysOverrides() {
@@ -340,6 +791,7 @@ class MovieViewModel(
         overrideAdsterraSmartLink.value = ""
         overrideAdsterraBannerWidth.value = "300"
         overrideAdsterraBannerHeight.value = "250"
+        refreshHome()
     }
 
     private val _isDarkTheme = MutableStateFlow(prefs.getBoolean("is_dark_theme", true))
@@ -347,6 +799,14 @@ class MovieViewModel(
 
     private val _isNotificationsEnabled = MutableStateFlow(prefs.getBoolean("is_notifications_enabled", true))
     val isNotificationsEnabled: StateFlow<Boolean> = _isNotificationsEnabled.asStateFlow()
+
+    private val _autoPlayNextEpisode = MutableStateFlow(prefs.getBoolean("auto_play_next", true))
+    val autoPlayNextEpisode: StateFlow<Boolean> = _autoPlayNextEpisode.asStateFlow()
+
+    private val _contentLanguage = MutableStateFlow(prefs.getString("content_language", "ar") ?: "ar")
+    val contentLanguage: StateFlow<String> = _contentLanguage.asStateFlow()
+
+    val overrideUpdateManifestUrl = MutableStateFlow(prefs.getString("override_update_manifest_url", "") ?: "")
 
     fun setDarkTheme(enabled: Boolean) {
         _isDarkTheme.value = enabled
@@ -358,11 +818,30 @@ class MovieViewModel(
         prefs.edit().putBoolean("is_notifications_enabled", enabled).apply()
     }
 
+    fun setAutoPlayNextEpisode(enabled: Boolean) {
+        _autoPlayNextEpisode.value = enabled
+        prefs.edit().putBoolean("auto_play_next", enabled).apply()
+    }
+
+    fun setContentLanguage(lang: String) {
+        val safeLang = if (lang == "en") "en" else "ar"
+        if (_contentLanguage.value != safeLang) {
+            _contentLanguage.value = safeLang
+            prefs.edit().putString("content_language", safeLang).apply()
+            refreshHome()
+        }
+    }
+
+    fun saveUpdateManifestUrl(url: String) {
+        val clean = url.trim()
+        overrideUpdateManifestUrl.value = clean
+        prefs.edit().putString("override_update_manifest_url", clean).apply()
+    }
+
     fun getCacheSize(): String {
         return try {
             val cacheDir = getApplication<Application>().cacheDir
-            val sizeInBytes = getFolderSize(cacheDir)
-            formatSize(sizeInBytes)
+            formatSize(getFolderSize(cacheDir))
         } catch (e: Exception) {
             "0.00 B"
         }
@@ -383,57 +862,99 @@ class MovieViewModel(
         if (bytes <= 0) return "0.00 B"
         val units = arrayOf("B", "KB", "MB", "GB")
         val digitGroups = (Math.log10(bytes.toDouble()) / Math.log10(1024.0)).toInt()
-        val index = if (digitGroups < units.size) digitGroups else units.size - 1
+        val index = digitGroups.coerceAtMost(units.lastIndex)
         return String.format(java.util.Locale.US, "%.2f %s", bytes / Math.pow(1024.0, index.toDouble()), units[index])
     }
 
     fun clearCache(): Boolean {
         return try {
-            val cacheDir = getApplication<Application>().cacheDir
-            val result = cacheDir.deleteRecursively()
-            result
+            getApplication<Application>().cacheDir.deleteRecursively()
         } catch (e: Exception) {
             false
         }
     }
 
-    // --- App Update Checker Logic ---
     private val _updateState = MutableStateFlow<UpdateInfo?>(null)
     val updateState: StateFlow<UpdateInfo?> = _updateState.asStateFlow()
+
+    private val _updateCheckMessage = MutableStateFlow<String?>(null)
+    val updateCheckMessage: StateFlow<String?> = _updateCheckMessage.asStateFlow()
 
     private val _isCheckingForUpdates = MutableStateFlow(false)
     val isCheckingForUpdates: StateFlow<Boolean> = _isCheckingForUpdates.asStateFlow()
 
+    private val httpClient by lazy { OkHttpClient() }
+
     fun checkForUpdates(manual: Boolean = false) {
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        viewModelScope.launch(Dispatchers.IO) {
             _isCheckingForUpdates.value = true
-            // Simulate network request latency
-            kotlinx.coroutines.delay(if (manual) 1200 else 2500)
-            
-            if (manual) {
-                // For demonstration of the fully functional update workflow
-                _updateState.value = UpdateInfo(
-                    latestVersion = "1.3.0",
-                    updateUrl = "https://t.me/CinemaStreamOfficial",
-                    releaseNotes = "• إضافة مشغل فيديو مدمج أسرع وأكثر استقراراً.\n• دعم الجودة التلقائية وسيرفرات تشغيل إضافية.\n• إصلاح مشكلة تحميل الترجمة لبعض الأفلام الأجنبية.\n• تحسين أداء التنقل بين الأقسام وسرعة استجابة الشاشات.",
-                    isForceUpdate = false
-                )
-            } else {
-                // On automatic background startup check: can stay up to date (null)
-                // to not interrupt the user unless they manually check,
-                // or we can mock/simulate an update check. Let's keep it null for silent background,
-                // or show it if needed. Leaving it null by default is standard.
-                _updateState.value = null
+            _updateCheckMessage.value = null
+            val manifestUrl = overrideUpdateManifestUrl.value.trim()
+            val currentVersion = "2.0.0"
+
+            if (manifestUrl.startsWith("http://") || manifestUrl.startsWith("https://")) {
+                try {
+                    val request = Request.Builder().url(manifestUrl).build()
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val body = response.body?.string()
+                            if (!body.isNullOrBlank()) {
+                                val json = JSONObject(body)
+                                val remoteVersion = json.optString("latestVersion", currentVersion)
+                                val downloadUrl = json.optString("updateUrl", "https://t.me/CinemaStreamOfficial")
+                                val notes = json.optString("releaseNotes", "تحديث جديد متوفر للتحميل.")
+                                val force = json.optBoolean("isForceUpdate", false)
+
+                                if (isNewerVersion(remoteVersion, currentVersion)) {
+                                    _updateState.value = UpdateInfo(
+                                        latestVersion = remoteVersion,
+                                        updateUrl = downloadUrl,
+                                        releaseNotes = notes,
+                                        isForceUpdate = force
+                                    )
+                                } else if (manual) {
+                                    _updateCheckMessage.value = "أنت تستخدم أحدث إصدار حالياً (v$currentVersion)"
+                                }
+                            } else if (manual) {
+                                _updateCheckMessage.value = "تعذر قراءة ملف التحديث من الخادم."
+                            }
+                        } else if (manual) {
+                            _updateCheckMessage.value = "تعذر الاتصال بخادم التحديثات (${response.code})."
+                        }
+                    }
+                } catch (e: Exception) {
+                    if (manual) {
+                        _updateCheckMessage.value = "تعذر فحص التحديثات: تحقق من اتصال الإنترنت."
+                    }
+                }
+            } else if (manual) {
+                _updateCheckMessage.value = "أنت تستخدم أحدث إصدار حالياً (v$currentVersion)"
             }
             _isCheckingForUpdates.value = false
         }
+    }
+
+    private fun isNewerVersion(remote: String, current: String): Boolean {
+        val remoteParts = remote.split(".").mapNotNull { it.toIntOrNull() }
+        val currentParts = current.split(".").mapNotNull { it.toIntOrNull() }
+        val maxLen = maxOf(remoteParts.size, currentParts.size)
+        for (i in 0 until maxLen) {
+            val r = remoteParts.getOrElse(i) { 0 }
+            val c = currentParts.getOrElse(i) { 0 }
+            if (r > c) return true
+            if (r < c) return false
+        }
+        return false
+    }
+
+    fun clearUpdateCheckMessage() {
+        _updateCheckMessage.value = null
     }
 
     fun dismissUpdate() {
         _updateState.value = null
     }
 
-    // Factory Provider
     class Factory(private val application: Application) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {

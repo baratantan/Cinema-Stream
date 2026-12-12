@@ -100,12 +100,14 @@ fun AdsterraAdBanner(
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
-                            url: String?
+                            request: android.webkit.WebResourceRequest?
                         ): Boolean {
-                            // When user clicks the ad, open it in the system browser so it does not replace your app view
-                            url?.let {
+                            val targetUrl = request?.url?.toString()
+                            targetUrl?.let {
                                 try {
-                                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(it))
+                                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(it)).apply {
+                                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
                                     context.startActivity(intent)
                                 } catch (e: Exception) {
                                     e.printStackTrace()

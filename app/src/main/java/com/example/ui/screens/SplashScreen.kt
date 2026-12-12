@@ -14,12 +14,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.CinemaCrimson
+import com.example.ui.theme.OutfitFontFamily
 import kotlinx.coroutines.delay
 
 @Composable
@@ -27,24 +30,21 @@ fun SplashScreen(
     onSplashComplete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Animation states
-    val scale = remember { Animatable(0.5f) }
+    val scale = remember { Animatable(0.6f) }
     val alpha = remember { Animatable(0f) }
-    
-    // Glowing effect pulse
+
     val infiniteTransition = rememberInfiniteTransition(label = "glow_pulse")
     val glowBlurRadius by infiniteTransition.animateFloat(
-        initialValue = 10f,
-        targetValue = 35f,
+        initialValue = 12f,
+        targetValue = 36f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
+            animation = tween(1100, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "glow_blur"
     )
 
     LaunchedEffect(Unit) {
-        // Parallel scale-up and fade-in
         scale.animateTo(
             targetValue = 1f,
             animationSpec = spring(
@@ -57,17 +57,20 @@ fun SplashScreen(
     LaunchedEffect(Unit) {
         alpha.animateTo(
             targetValue = 1f,
-            animationSpec = tween(1000, easing = LinearOutSlowInEasing)
+            animationSpec = tween(700, easing = LinearOutSlowInEasing)
         )
-        // Keep splash active for exactly 2 seconds (2000ms total)
-        delay(2000)
+        delay(1200)
         onSplashComplete()
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF09090B)) // Deep rich dark cinematic background
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF1F0609), Color(0xFF070708))
+                )
+            )
             .testTag("splash_screen_root"),
         contentAlignment = Alignment.Center
     ) {
@@ -78,34 +81,31 @@ fun SplashScreen(
                 .scale(scale.value)
                 .alpha(alpha.value)
         ) {
-            // Elegant Cinematically Glowing Icon
             Box(
                 modifier = Modifier
-                    .size(100.dp)
-                    .padding(bottom = 16.dp),
+                    .size(96.dp)
+                    .padding(bottom = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.MovieFilter,
                     contentDescription = "Cinema Logo",
-                    tint = Color.Red,
+                    tint = CinemaCrimson,
                     modifier = Modifier.size(72.dp)
                 )
             }
 
-            // Glowing Typography
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "CINEMA",
+                    fontFamily = OutfitFontFamily,
                     fontSize = 36.sp,
                     fontWeight = FontWeight.Black,
                     color = Color.White,
                     letterSpacing = 3.sp,
-                    style = MaterialTheme.typography.displayMedium.copy(
+                    style = MaterialTheme.typography.displayLarge.copy(
                         shadow = Shadow(
-                            color = Color.Red.copy(alpha = 0.8f),
+                            color = CinemaCrimson.copy(alpha = 0.85f),
                             offset = Offset(0f, 0f),
                             blurRadius = glowBlurRadius
                         )
@@ -114,13 +114,14 @@ fun SplashScreen(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "STREAM",
+                    fontFamily = OutfitFontFamily,
                     fontSize = 36.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Color.Red,
+                    fontWeight = FontWeight.Bold,
+                    color = CinemaCrimson,
                     letterSpacing = 3.sp,
-                    style = MaterialTheme.typography.displayMedium.copy(
+                    style = MaterialTheme.typography.displayLarge.copy(
                         shadow = Shadow(
-                            color = Color.Red.copy(alpha = 0.9f),
+                            color = CinemaCrimson.copy(alpha = 0.9f),
                             offset = Offset(0f, 0f),
                             blurRadius = glowBlurRadius
                         )
@@ -128,14 +129,13 @@ fun SplashScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             Text(
                 text = "بوابتك لعالم السينما اللامحدود",
                 fontSize = 14.sp,
-                color = Color.Gray,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 1.sp
+                color = Color(0xFFB5B5C0),
+                fontWeight = FontWeight.Medium
             )
         }
     }
