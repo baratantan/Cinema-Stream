@@ -968,7 +968,8 @@ class MovieRepository(
                         isArabic = tv.originalLanguage == "ar" || fallbackCategory.contains("Arabic"),
                         totalSeasons = validSeasons.size.coerceAtLeast(tv.numberOfSeasons ?: 1),
                         episodesPerSeason = validSeasons.map { it.episodeCount.coerceAtLeast(1) }.ifEmpty { listOf(10) },
-                        runtimeMinutes = tv.episodeRunTime?.firstOrNull()
+                        runtimeMinutes = tv.episodeRunTime?.firstOrNull(),
+                        originalLanguage = tv.originalLanguage ?: if (fallbackCategory.contains("Arabic")) "ar" else "en"
                     )
                 } else {
                     val mv = api().getMovieDetails(tmdbId, key, language = lang)
@@ -992,7 +993,8 @@ class MovieRepository(
                         releaseDate = mv.releaseDate?.take(4) ?: "",
                         isTvShow = false,
                         isArabic = mv.originalLanguage == "ar" || fallbackCategory.contains("Arabic"),
-                        runtimeMinutes = mv.runtime
+                        runtimeMinutes = mv.runtime,
+                        originalLanguage = mv.originalLanguage ?: if (fallbackCategory.contains("Arabic")) "ar" else "en"
                     )
                 }
             } catch (e: Exception) {
@@ -1030,7 +1032,8 @@ class MovieRepository(
             isTvShow = isTv,
             isArabic = category.contains("Arabic") || result.originalLanguage == "ar",
             totalSeasons = if (category == "Anime") 1 else 3,
-            episodesPerSeason = listOf(12, 12, 12)
+            episodesPerSeason = listOf(12, 12, 12),
+            originalLanguage = result.originalLanguage ?: if (category.contains("Arabic")) "ar" else "en"
         )
     }
 

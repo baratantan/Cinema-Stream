@@ -16,7 +16,8 @@ data class MovieItem(
     val isArabic: Boolean,
     val totalSeasons: Int = 1,
     val episodesPerSeason: List<Int> = listOf(10),
-    val runtimeMinutes: Int? = null
+    val runtimeMinutes: Int? = null,
+    val originalLanguage: String = if (isArabic) "ar" else "en"
 )
 
 data class EpisodeItem(
@@ -51,9 +52,13 @@ data class StreamingServer(
     val name: String,
     val baseUrl: String,
     val isMoviePattern: String, // e.g. "{baseUrl}/movie/{id}"
-    val isTvPattern: String // e.g. "{baseUrl}/tv/{id}/{season}/{episode}"
+    val isTvPattern: String, // e.g. "{baseUrl}/tv/{id}/{season}/{episode}"
+    val resolvedUrl: String? = null,
+    val resolvedSubtitle: String? = null,
+    val isArabicSource: Boolean = false
 ) {
     fun getMovieUrl(tmdbId: Int): String {
+        if (!resolvedUrl.isNullOrBlank()) return resolvedUrl
         val sanitizedBase = sanitizeBaseUrl(baseUrl)
         return isMoviePattern
             .replace("{baseUrl}", sanitizedBase)
@@ -61,6 +66,7 @@ data class StreamingServer(
     }
 
     fun getTvUrl(tmdbId: Int, season: Int, episode: Int): String {
+        if (!resolvedUrl.isNullOrBlank()) return resolvedUrl
         val sanitizedBase = sanitizeBaseUrl(baseUrl)
         return isTvPattern
             .replace("{baseUrl}", sanitizedBase)

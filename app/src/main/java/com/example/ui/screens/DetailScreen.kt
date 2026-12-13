@@ -51,6 +51,9 @@ fun DetailScreen(
     val movie by viewModel.selectedMovie.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val selectedServer by viewModel.selectedServer.collectAsState()
+    val activeServers by viewModel.activeStreamingServers.collectAsState()
+    val isResolvingArabicStreams by viewModel.isResolvingArabicStreams.collectAsState()
+    val arabicResolutionNote by viewModel.arabicResolutionNote.collectAsState()
     val currentSeason by viewModel.currentSeason.collectAsState()
     val currentEpisode by viewModel.currentEpisode.collectAsState()
 
@@ -128,15 +131,17 @@ fun DetailScreen(
             } else {
                 activeMovie.title
             }
+            val waitingForArabic = isResolvingArabicStreams && !selectedServer.isArabicSource
             VideoPlayerView(
                 url = videoUrl,
                 onClose = { viewModel.stopPlaying() },
                 title = playerTitle,
-                servers = viewModel.streamingServers,
+                servers = activeServers,
                 selectedServer = selectedServer,
                 onSelectServer = { viewModel.selectServer(it) },
                 showNextEpisode = activeMovie.isTvShow && autoPlayNext && hasNextEpisode,
                 onNextEpisode = { viewModel.nextEpisode() },
+                isWaitingForExternalResolution = waitingForArabic,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -477,14 +482,78 @@ fun DetailScreen(
                     Spacer(modifier = Modifier.height(20.dp))
 
                     // 3. Compact Server Selector Chips
-                    Text("خوادم وسيرفرات البث", color = MaterialTheme.colorScheme.onBackground, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "خوادم وسيرفرات البث",
+                            color = MaterialTheme.colorScheme.onBackground,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        if (activeMovie.isArabic || activeMovie.originalLanguage == "ar") {
+                            if (isResolvingArabicStreams) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = CinemaCrimson,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "بحث سحابي...",
+                                        color = CinemaCrimson,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            } else {
+                                TextButton(
+                                    onClick = { viewModel.retryArabicStreamResolution() },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "إعادة البحث عن سيرفرات عربية",
+                                        tint = CinemaCrimson,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "تحديث السيرفرات",
+                                        color = CinemaCrimson,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    arabicResolutionNote?.let { note ->
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = note,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(8.dp))
 
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(viewModel.streamingServers) { server ->
+                        items(activeServers, key = { "${it.name}_${it.resolvedUrl ?: it.baseUrl}" }) { server ->
                             val isSelected = server == selectedServer
                             Surface(
                                 onClick = {
@@ -493,25 +562,48 @@ fun DetailScreen(
                                 },
                                 color = if (isSelected) CinemaCrimson.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainer,
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, if (isSelected) CinemaCrimson else MaterialTheme.colorScheme.outline)
+                                border = BorderStroke(
+                                    1.dp,
+                                    when {
+                                        isSelected -> CinemaCrimson
+                                        server.isArabicSource -> CinemaGold.copy(alpha = 0.65f)
+                                        else -> MaterialTheme.colorScheme.outline
+                                    }
+                                )
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Dns,
+                                        imageVector = if (server.isArabicSource) Icons.Default.CloudDone else Icons.Default.Dns,
                                         contentDescription = null,
-                                        tint = if (isSelected) CinemaCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = when {
+                                            isSelected -> CinemaCrimson
+                                            server.isArabicSource -> CinemaGold
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = server.name,
-                                        color = if (isSelected) CinemaCrimson else MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                    )
+                                    Column {
+                                        Text(
+                                            text = server.name,
+                                            color = if (isSelected) CinemaCrimson else MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                        server.resolvedSubtitle?.let { sub ->
+                                            Text(
+                                                text = sub,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 180.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

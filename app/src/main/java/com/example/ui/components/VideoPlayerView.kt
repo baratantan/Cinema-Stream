@@ -87,7 +87,8 @@ fun VideoPlayerView(
     selectedServer: StreamingServer? = null,
     onSelectServer: ((StreamingServer) -> Unit)? = null,
     showNextEpisode: Boolean = false,
-    onNextEpisode: (() -> Unit)? = null
+    onNextEpisode: (() -> Unit)? = null,
+    isWaitingForExternalResolution: Boolean = false
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
@@ -375,6 +376,7 @@ fun VideoPlayerView(
                                     "vidsrc.", "embed.su", "autoembed.", "multiembed.", "superembed.",
                                     "2embed.", "vidlink.", "cloudnestra.", "cloudflare.", "challenges.cloudflare.com",
                                     "twitch.tv", "youtube.com", "youtu.be", "youtube-nocookie.com",
+                                    "archive.org", "us.archive.org", "dailymotion.com", "dmcdn.net",
                                     "vidplay.", "filemoon.", "rabbitstream.", "megacloud.",
                                     "kinobox.", "moviesapi.", "smashystream.", "player.vimeo.com", "vimeo.com"
                                 )
@@ -428,16 +430,18 @@ fun VideoPlayerView(
                             }
                         }
 
-                        loadedSourceUrl = sanitizedUrl
-                        loadUrl(sanitizedUrl)
+                        if (!isWaitingForExternalResolution) {
+                            loadedSourceUrl = sanitizedUrl
+                            loadTargetInWebView(this, sanitizedUrl)
+                        }
                     }
                 },
                 update = { webView ->
-                    if (loadedSourceUrl != sanitizedUrl) {
+                    if (!isWaitingForExternalResolution && loadedSourceUrl != sanitizedUrl) {
                         loadedSourceUrl = sanitizedUrl
                         isLoading = true
                         hasLoadError = false
-                        webView.loadUrl(sanitizedUrl)
+                        loadTargetInWebView(webView, sanitizedUrl)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -454,7 +458,7 @@ fun VideoPlayerView(
         }
 
         // Top Edge Loading Progress Bar
-        if (isLoading && loadProgress in 1..99 && !isInPipMode) {
+        if ((isLoading || isWaitingForExternalResolution) && loadProgress in 1..99 && !isInPipMode) {
             LinearProgressIndicator(
                 progress = { loadProgress / 100f },
                 color = CinemaCrimson,
@@ -467,13 +471,25 @@ fun VideoPlayerView(
         }
 
         // Loading Indicator
-        if (isLoading && !hasLoadError && !isInPipMode) {
-            CircularProgressIndicator(
-                color = CinemaCrimson,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(40.dp)
-            )
+        if ((isLoading || isWaitingForExternalResolution) && !hasLoadError && !isInPipMode) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                CircularProgressIndicator(
+                    color = CinemaCrimson,
+                    modifier = Modifier.size(40.dp)
+                )
+                if (isWaitingForExternalResolution) {
+                    Text(
+                        text = "جاري البحث عن سيرفرات البث العربية...",
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
 
         // Error Recovery Overlay
@@ -1108,6 +1124,38 @@ fun VideoPlayerView(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun loadTargetInWebView(webView: WebView, targetUrl: String) {
+    val lower = targetUrl.substringBefore('?').lowercase(Locale.US)
+    when {
+        lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".m3u8") -> {
+            val safeSrc = targetUrl.replace("\"", "%22").replace("'", "%27")
+            val html = """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+                    <style>
+                        html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+                        video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+                    </style>
+                </head>
+                <body>
+                    <video controls autoplay playsinline preload="auto" src="$safeSrc"></video>
+                </body>
+                </html>
+            """.trimIndent()
+            webView.loadDataWithBaseURL("https://archive.org/", html, "text/html", "UTF-8", null)
+        }
+        targetUrl.contains("youtube.com/embed", ignoreCase = true) ||
+            targetUrl.contains("youtube-nocookie.com/embed", ignoreCase = true) -> {
+            webView.loadUrl(targetUrl, mapOf("Referer" to "https://www.youtube.com/"))
+        }
+        else -> {
+            webView.loadUrl(targetUrl)
         }
     }
 }

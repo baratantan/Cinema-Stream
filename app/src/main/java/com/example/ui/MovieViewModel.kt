@@ -14,6 +14,7 @@ import com.example.data.model.EpisodeItem
 import com.example.data.model.MovieItem
 import com.example.data.model.StreamingServer
 import com.example.data.model.TrailerVideo
+import com.example.data.remote.ArabicStreamResolver
 import com.example.data.repository.HomeRailsData
 import com.example.data.repository.MovieRepository
 import com.example.security.AppIntegrityGuard
@@ -200,6 +201,16 @@ class MovieViewModel(
 
     private var categoryPageLoadJob: Job? = null
 
+    private val arabicStreamResolver = ArabicStreamResolver()
+    private var arabicResolveJob: Job? = null
+
+    private val _arabicResolvedServers = MutableStateFlow<List<StreamingServer>>(emptyList())
+    private val _isResolvingArabicStreams = MutableStateFlow(false)
+    val isResolvingArabicStreams: StateFlow<Boolean> = _isResolvingArabicStreams.asStateFlow()
+
+    private val _arabicResolutionNote = MutableStateFlow<String?>(null)
+    val arabicResolutionNote: StateFlow<String?> = _arabicResolutionNote.asStateFlow()
+
     // --- Player & Detail State ---
     private val savedServerIndex = prefs.getInt("default_server_index", 0).coerceIn(0, streamingServers.lastIndex)
     private val _selectedServer = MutableStateFlow(streamingServers[savedServerIndex])
@@ -207,6 +218,17 @@ class MovieViewModel(
 
     private val _selectedMovie = MutableStateFlow<MovieItem?>(null)
     val selectedMovie: StateFlow<MovieItem?> = _selectedMovie.asStateFlow()
+
+    val activeStreamingServers: StateFlow<List<StreamingServer>> = combine(
+        _selectedMovie,
+        _arabicResolvedServers
+    ) { movie, arabicServers ->
+        if (movie != null && ArabicStreamResolver.isArabicContent(movie)) {
+            arabicServers + streamingServers
+        } else {
+            streamingServers
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), streamingServers)
 
     private val _tvSeasonsCount = MutableStateFlow(1)
     val tvSeasonsCount: StateFlow<Int> = _tvSeasonsCount.asStateFlow()
@@ -661,10 +683,22 @@ class MovieViewModel(
         _seasonEpisodes.value = emptyList()
         _castMembers.value = emptyList()
         _trailerVideo.value = null
+        _arabicResolvedServers.value = emptyList()
+        _arabicResolutionNote.value = null
+        arabicResolveJob?.cancel()
 
         if (movie != null) {
             _currentSeason.value = 1
             _currentEpisode.value = 1
+
+            if (!ArabicStreamResolver.isArabicContent(movie)) {
+                _isResolvingArabicStreams.value = false
+                if (_selectedServer.value.isArabicSource) {
+                    _selectedServer.value = streamingServers[getDefaultServerIndex()]
+                }
+            } else if (!movie.isTvShow) {
+                resolveArabicStreamsIfNeeded(movie, 1, 1)
+            }
 
             viewModelScope.launch {
                 _similarMovies.value = repository.fetchSimilarItems(movie)
@@ -679,6 +713,13 @@ class MovieViewModel(
                 val enriched = repository.fetchMovieFullDetails(movie.tmdbId, movie.isTvShow, movie.category)
                 if (enriched != null && _selectedMovie.value?.tmdbId == movie.tmdbId) {
                     _selectedMovie.value = enriched
+                    if (ArabicStreamResolver.isArabicContent(enriched) &&
+                        (enriched.originalTitle != movie.originalTitle ||
+                            enriched.releaseDate != movie.releaseDate ||
+                            _arabicResolvedServers.value.isEmpty())
+                    ) {
+                        resolveArabicStreamsIfNeeded(enriched, _currentSeason.value, _currentEpisode.value)
+                    }
                 }
             }
 
@@ -697,6 +738,10 @@ class MovieViewModel(
                     _currentSeason.value = targetSeason
                     _currentEpisode.value = targetEpisode
                     loadSeasonEpisodes(movie.tmdbId, targetSeason, maxEp)
+                    val latestMovie = _selectedMovie.value ?: movie
+                    if (ArabicStreamResolver.isArabicContent(latestMovie)) {
+                        resolveArabicStreamsIfNeeded(latestMovie, targetSeason, targetEpisode)
+                    }
                 }
             } else {
                 viewModelScope.launch {
@@ -708,6 +753,8 @@ class MovieViewModel(
                     }
                 }
             }
+        } else {
+            _isResolvingArabicStreams.value = false
         }
     }
 
@@ -719,6 +766,14 @@ class MovieViewModel(
         _isPlaying.value = true
         _castMembers.value = emptyList()
         _trailerVideo.value = null
+        _arabicResolvedServers.value = emptyList()
+        _arabicResolutionNote.value = null
+
+        if (ArabicStreamResolver.isArabicContent(movie)) {
+            resolveArabicStreamsIfNeeded(movie, season, episode)
+        } else if (_selectedServer.value.isArabicSource) {
+            _selectedServer.value = streamingServers[getDefaultServerIndex()]
+        }
 
         viewModelScope.launch {
             _similarMovies.value = repository.fetchSimilarItems(movie)
@@ -744,6 +799,11 @@ class MovieViewModel(
             val enriched = repository.fetchMovieFullDetails(movie.tmdbId, movie.isTvShow, movie.category)
             if (enriched != null && _selectedMovie.value?.tmdbId == movie.tmdbId) {
                 _selectedMovie.value = enriched
+                if (ArabicStreamResolver.isArabicContent(enriched) &&
+                    (enriched.originalTitle != movie.originalTitle || _arabicResolvedServers.value.isEmpty())
+                ) {
+                    resolveArabicStreamsIfNeeded(enriched, season, episode)
+                }
             }
         }
 
@@ -778,12 +838,43 @@ class MovieViewModel(
         )
         selectMovie(fallback)
         onReady(fallback)
-        viewModelScope.launch {
-            val enriched = repository.fetchMovieFullDetails(entity.tmdbId, entity.isTvShow, entity.category)
-            if (enriched != null && _selectedMovie.value?.tmdbId == entity.tmdbId) {
-                _selectedMovie.value = enriched
+    }
+
+    private fun resolveArabicStreamsIfNeeded(movie: MovieItem, season: Int, episode: Int) {
+        arabicResolveJob?.cancel()
+        if (!ArabicStreamResolver.isArabicContent(movie)) {
+            _arabicResolvedServers.value = emptyList()
+            _isResolvingArabicStreams.value = false
+            _arabicResolutionNote.value = null
+            return
+        }
+
+        _isResolvingArabicStreams.value = true
+        _arabicResolutionNote.value = "جاري البحث بالاسم العربي الأصلي وسنة الإنتاج..."
+        arabicResolveJob = viewModelScope.launch {
+            try {
+                val result = arabicStreamResolver.resolveForArabicContent(
+                    movie = movie,
+                    season = season,
+                    episode = episode
+                )
+                if (_selectedMovie.value?.tmdbId != movie.tmdbId) return@launch
+                _arabicResolvedServers.value = result.arabicServers
+                _arabicResolutionNote.value = result.statusNote
+                if (result.arabicServers.isNotEmpty()) {
+                    _selectedServer.value = result.arabicServers.first()
+                }
+            } finally {
+                if (_selectedMovie.value?.tmdbId == movie.tmdbId) {
+                    _isResolvingArabicStreams.value = false
+                }
             }
         }
+    }
+
+    fun retryArabicStreamResolution() {
+        val movie = _selectedMovie.value ?: return
+        resolveArabicStreamsIfNeeded(movie, _currentSeason.value, _currentEpisode.value)
     }
 
     private fun loadSeasonEpisodes(tmdbId: Int, seasonNumber: Int, fallbackCount: Int) {
@@ -800,10 +891,17 @@ class MovieViewModel(
         val movie = _selectedMovie.value ?: return
         val maxEp = _tvEpisodesInSeasons.value.getOrNull(season - 1) ?: 10
         loadSeasonEpisodes(movie.tmdbId, season, maxEp)
+        if (ArabicStreamResolver.isArabicContent(movie)) {
+            resolveArabicStreamsIfNeeded(movie, season, 1)
+        }
     }
 
     fun setEpisode(episode: Int) {
         _currentEpisode.value = episode
+        val movie = _selectedMovie.value ?: return
+        if (ArabicStreamResolver.isArabicContent(movie)) {
+            resolveArabicStreamsIfNeeded(movie, _currentSeason.value, episode)
+        }
     }
 
     val hasNextEpisode: StateFlow<Boolean> = combine(
@@ -824,6 +922,9 @@ class MovieViewModel(
         val maxEpInSeason = _tvEpisodesInSeasons.value.getOrNull(_currentSeason.value - 1) ?: 10
         return if (_currentEpisode.value < maxEpInSeason) {
             _currentEpisode.value += 1
+            if (ArabicStreamResolver.isArabicContent(movie)) {
+                resolveArabicStreamsIfNeeded(movie, _currentSeason.value, _currentEpisode.value)
+            }
             startPlaying()
             true
         } else if (_currentSeason.value < _tvSeasonsCount.value) {
@@ -832,6 +933,9 @@ class MovieViewModel(
             _currentEpisode.value = 1
             val nextMaxEp = _tvEpisodesInSeasons.value.getOrNull(nextSeason - 1) ?: 10
             loadSeasonEpisodes(movie.tmdbId, nextSeason, nextMaxEp)
+            if (ArabicStreamResolver.isArabicContent(movie)) {
+                resolveArabicStreamsIfNeeded(movie, nextSeason, 1)
+            }
             startPlaying()
             true
         } else {
