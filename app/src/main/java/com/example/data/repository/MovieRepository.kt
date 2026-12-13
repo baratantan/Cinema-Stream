@@ -32,7 +32,10 @@ data class HomeRailsData(
 
 data class PaginatedMovies(
     val items: List<MovieItem>,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val currentPage: Int = 1,
+    val totalPages: Int = 1,
+    val totalResults: Int = items.size
 )
 
 class MovieRepository(
@@ -369,28 +372,127 @@ class MovieRepository(
                             mapTmdbResultToMovieItem(result, inferredCat)
                         }
                         .let { list ->
+                            when (category) {
+                                "Arabic Movies" -> list.filter { !it.isTvShow && it.isArabic }
+                                "Foreign Movies", "Popular Movies" -> list.filter { !it.isTvShow }
+                                "Arabic Series" -> list.filter { it.isTvShow && it.isArabic }
+                                "Foreign Series" -> list.filter { it.isTvShow }
+                                "Anime" -> list.filter { it.category == "Anime" || it.genres.contains("Animation") }
+                                else -> list
+                            }
+                        }
+                        .let { list ->
                             if (minRating != null) list.filter { it.rating >= minRating } else list
                         }
                     val totalPages = response.totalPages ?: page
-                    return@withContext PaginatedMovies(items, (response.page ?: page) < totalPages)
+                    val totalResults = response.totalResults ?: items.size
+                    return@withContext PaginatedMovies(
+                        items = items,
+                        hasMore = (response.page ?: page) < totalPages,
+                        currentPage = response.page ?: page,
+                        totalPages = totalPages,
+                        totalResults = totalResults
+                    )
                 } catch (e: Exception) {
                     Log.e("MovieRepository", "Search failed: ${e.message}", e)
                 }
             }
             val offline = if (page == 1) {
                 OfflineCatalog.items.filter {
-                    (it.title.contains(searchQuery, ignoreCase = true) ||
-                        it.originalTitle.contains(searchQuery, ignoreCase = true) ||
-                        it.overview.contains(searchQuery, ignoreCase = true)) &&
+                    (category == "All" || category == "Trending" || category == "Popular Movies" || it.category == category) &&
+                        (it.title.contains(searchQuery, ignoreCase = true) ||
+                            it.originalTitle.contains(searchQuery, ignoreCase = true) ||
+                            it.overview.contains(searchQuery, ignoreCase = true)) &&
                         (minRating == null || it.rating >= minRating)
                 }
             } else {
                 emptyList()
             }
-            return@withContext PaginatedMovies(offline, false)
+            return@withContext PaginatedMovies(offline, false, 1, 1, offline.size)
         }
 
-        if (category == "All") {
+        if (category == "Trending") {
+            if (canUseRemoteApi()) {
+                try {
+                    val hasCustomFilters = selectedGenre != null || year != null || minRating != null || sortBy != "popularity.desc"
+                    if (!hasCustomFilters) {
+                        val response = api().getTrendingAll(apiKey = key, language = lang, page = page)
+                        val items = response.results
+                            .filter { it.mediaType != "person" }
+                            .mapNotNull { result ->
+                                val isTv = result.mediaType == "tv" || (result.title == null && result.name != null)
+                                val inferredCategory = when {
+                                    isTv && result.originalLanguage == "ar" -> "Arabic Series"
+                                    isTv && result.originalLanguage == "ja" -> "Anime"
+                                    isTv -> "Foreign Series"
+                                    result.originalLanguage == "ar" -> "Arabic Movies"
+                                    else -> "Foreign Movies"
+                                }
+                                mapTmdbResultToMovieItem(result, inferredCategory)
+                            }
+                        val totalPages = response.totalPages ?: page
+                        return@withContext PaginatedMovies(
+                            items = items,
+                            hasMore = (response.page ?: page) < totalPages,
+                            currentPage = response.page ?: page,
+                            totalPages = totalPages,
+                            totalResults = response.totalResults ?: items.size
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.e("MovieRepository", "Trending page fetch failed: ${e.message}")
+                }
+            }
+            if (!canUseRemoteApi()) {
+                val offline = if (page == 1) {
+                    filterOffline(OfflineCatalog.items, null, selectedGenre, "vote_average.desc", year, minRating)
+                } else emptyList()
+                return@withContext PaginatedMovies(offline, false, 1, 1, offline.size)
+            }
+        }
+
+        if (category == "Popular Movies") {
+            if (canUseRemoteApi()) {
+                try {
+                    val hasCustomFilters = selectedGenre != null || year != null || minRating != null || sortBy != "popularity.desc"
+                    val response = if (!hasCustomFilters) {
+                        api().getPopularMovies(apiKey = key, language = lang, page = page)
+                    } else {
+                        val genreId = selectedGenre?.let { getGenreId(it, false) }?.toString()
+                        api().discoverMovies(
+                            apiKey = key,
+                            originalLanguage = null,
+                            withGenres = genreId,
+                            sortBy = sortBy,
+                            year = year,
+                            minRating = minRating,
+                            language = lang,
+                            page = page
+                        )
+                    }
+                    val items = response.results.mapNotNull {
+                        val cat = if (it.originalLanguage == "ar") "Arabic Movies" else "Foreign Movies"
+                        mapTmdbResultToMovieItem(it, cat)
+                    }
+                    val totalPages = response.totalPages ?: page
+                    return@withContext PaginatedMovies(
+                        items = items,
+                        hasMore = (response.page ?: page) < totalPages,
+                        currentPage = response.page ?: page,
+                        totalPages = totalPages,
+                        totalResults = response.totalResults ?: items.size
+                    )
+                } catch (e: Exception) {
+                    Log.e("MovieRepository", "Popular movies page fetch failed: ${e.message}")
+                }
+            }
+            val offline = if (page == 1) {
+                filterOffline(OfflineCatalog.items.filter { !it.isTvShow }, null, selectedGenre, sortBy, year, minRating)
+            } else emptyList()
+            return@withContext PaginatedMovies(offline, false, 1, 1, offline.size)
+        }
+
+        if (category == "All" || category == "Trending") {
             if (canUseRemoteApi()) {
                 try {
                     val hasCustomFilters = selectedGenre != null || year != null || minRating != null
@@ -424,7 +526,15 @@ class MovieRepository(
                             val combined = interleaveLists(mvItems, tvItems).distinctBy { it.id }
                             val mvHasMore = mvResp != null && (mvResp.page ?: page) < (mvResp.totalPages ?: page)
                             val tvHasMore = tvResp != null && (tvResp.page ?: page) < (tvResp.totalPages ?: page)
-                            PaginatedMovies(combined, mvHasMore || tvHasMore)
+                            val maxPages = maxOf(mvResp?.totalPages ?: page, tvResp?.totalPages ?: page)
+                            val totalCount = (mvResp?.totalResults ?: 0) + (tvResp?.totalResults ?: 0)
+                            PaginatedMovies(
+                                items = combined,
+                                hasMore = mvHasMore || tvHasMore,
+                                currentPage = page,
+                                totalPages = maxPages,
+                                totalResults = totalCount.coerceAtLeast(combined.size)
+                            )
                         }
                     } else if (!hasCustomFilters && sortBy == "vote_average.desc") {
                         val response = api().getTopRatedMovies(apiKey = key, language = lang, page = page)
@@ -432,8 +542,15 @@ class MovieRepository(
                             val cat = if (it.originalLanguage == "ar") "Arabic Movies" else "Foreign Movies"
                             mapTmdbResultToMovieItem(it, cat)
                         }
-                        val hasMore = (response.page ?: page) < (response.totalPages ?: page)
-                        return@withContext PaginatedMovies(items, hasMore)
+                        val totalPages = response.totalPages ?: page
+                        val hasMore = (response.page ?: page) < totalPages
+                        return@withContext PaginatedMovies(
+                            items = items,
+                            hasMore = hasMore,
+                            currentPage = response.page ?: page,
+                            totalPages = totalPages,
+                            totalResults = response.totalResults ?: items.size
+                        )
                     } else {
                         return@withContext supervisorScope {
                             val movieGenreId = selectedGenre?.let { getGenreId(it, false) }?.toString()
@@ -486,7 +603,15 @@ class MovieRepository(
                             val combined = interleaveLists(mvItems, tvItems).distinctBy { it.id }
                             val mvHasMore = mvResp != null && (mvResp.page ?: page) < (mvResp.totalPages ?: page)
                             val tvHasMore = tvResp != null && (tvResp.page ?: page) < (tvResp.totalPages ?: page)
-                            PaginatedMovies(combined, mvHasMore || tvHasMore)
+                            val maxPages = maxOf(mvResp?.totalPages ?: page, tvResp?.totalPages ?: page)
+                            val totalCount = (mvResp?.totalResults ?: 0) + (tvResp?.totalResults ?: 0)
+                            PaginatedMovies(
+                                items = combined,
+                                hasMore = mvHasMore || tvHasMore,
+                                currentPage = page,
+                                totalPages = maxPages,
+                                totalResults = totalCount.coerceAtLeast(combined.size)
+                            )
                         }
                     }
                 } catch (e: Exception) {
@@ -498,31 +623,82 @@ class MovieRepository(
             } else {
                 emptyList()
             }
-            return@withContext PaginatedMovies(offline, false)
+            return@withContext PaginatedMovies(offline, false, 1, 1, offline.size)
         }
 
         if (canUseRemoteApi()) {
             try {
-                val isTv = category.contains("Series") || category.contains("Anime")
+                if (category == "Anime") {
+                    val tvGenreId = selectedGenre?.let { getGenreId(it, true) }?.toString()
+                    val mvGenreId = selectedGenre?.let { getGenreId(it, false) }?.toString()
+                    val finalTvGenres = if (tvGenreId != null) "16,$tvGenreId" else "16"
+                    val finalMvGenres = if (mvGenreId != null) "16,$mvGenreId" else "16"
+                    return@withContext supervisorScope {
+                        val tvDef = async {
+                            runCatching {
+                                api().discoverTvShows(
+                                    apiKey = key,
+                                    originalLanguage = "ja",
+                                    withGenres = finalTvGenres,
+                                    sortBy = sortBy,
+                                    year = year,
+                                    minRating = minRating,
+                                    language = lang,
+                                    page = page
+                                )
+                            }.getOrNull()
+                        }
+                        val mvDef = async {
+                            runCatching {
+                                api().discoverMovies(
+                                    apiKey = key,
+                                    originalLanguage = "ja",
+                                    withGenres = finalMvGenres,
+                                    sortBy = sortBy,
+                                    year = year,
+                                    minRating = minRating,
+                                    language = lang,
+                                    page = page
+                                )
+                            }.getOrNull()
+                        }
+                        val tvResp = tvDef.await()
+                        val mvResp = mvDef.await()
+                        if (tvResp == null && mvResp == null) {
+                            error("Anime discover failed")
+                        }
+                        val tvItems = tvResp?.results.orEmpty().mapNotNull {
+                            mapTmdbResultToMovieItem(it.copy(mediaType = "tv"), "Anime")
+                        }
+                        val mvItems = mvResp?.results.orEmpty().mapNotNull {
+                            mapTmdbResultToMovieItem(it.copy(mediaType = "movie"), "Anime")
+                        }
+                        val combined = interleaveLists(tvItems, mvItems).distinctBy { it.id }
+                        val tvHasMore = tvResp != null && (tvResp.page ?: page) < (tvResp.totalPages ?: page)
+                        val mvHasMore = mvResp != null && (mvResp.page ?: page) < (mvResp.totalPages ?: page)
+                        val maxPages = maxOf(tvResp?.totalPages ?: page, mvResp?.totalPages ?: page)
+                        val totalCount = (tvResp?.totalResults ?: 0) + (mvResp?.totalResults ?: 0)
+                        PaginatedMovies(
+                            items = combined,
+                            hasMore = tvHasMore || mvHasMore,
+                            currentPage = page,
+                            totalPages = maxPages,
+                            totalResults = totalCount.coerceAtLeast(combined.size)
+                        )
+                    }
+                }
+
+                val isTv = category.contains("Series")
                 val genreId = selectedGenre?.let { getGenreId(it, isTv) }
                 val genreQueryString = genreId?.toString()
 
                 if (isTv) {
-                    val originalLanguage = when (category) {
-                        "Arabic Series" -> "ar"
-                        "Anime" -> "ja"
-                        else -> "en"
-                    }
-                    val finalGenreQuery = if (category == "Anime") {
-                        if (genreQueryString != null) "16,$genreQueryString" else "16"
-                    } else {
-                        genreQueryString
-                    }
-
+                    // Arabic Series -> originalLanguage = "ar"; Foreign Series -> all world series (null)
+                    val originalLanguage = if (category == "Arabic Series") "ar" else null
                     val response = api().discoverTvShows(
                         apiKey = key,
                         originalLanguage = originalLanguage,
-                        withGenres = finalGenreQuery,
+                        withGenres = genreQueryString,
                         sortBy = sortBy,
                         year = year,
                         minRating = minRating,
@@ -530,12 +706,21 @@ class MovieRepository(
                         page = page
                     )
                     val items = response.results.mapNotNull {
-                        mapTmdbResultToMovieItem(it, category)
+                        if (category == "Foreign Series" && it.originalLanguage == "ar") null
+                        else mapTmdbResultToMovieItem(it, category)
                     }
-                    val hasMore = (response.page ?: page) < (response.totalPages ?: page)
-                    return@withContext PaginatedMovies(items, hasMore)
+                    val totalPages = response.totalPages ?: page
+                    val hasMore = (response.page ?: page) < totalPages
+                    return@withContext PaginatedMovies(
+                        items = items,
+                        hasMore = hasMore,
+                        currentPage = response.page ?: page,
+                        totalPages = totalPages,
+                        totalResults = response.totalResults ?: items.size
+                    )
                 } else {
-                    val originalLanguage = if (category == "Arabic Movies") "ar" else "en"
+                    // Arabic Movies -> originalLanguage = "ar"; Foreign Movies -> all global movies without exception (null)
+                    val originalLanguage = if (category == "Arabic Movies") "ar" else null
                     val response = api().discoverMovies(
                         apiKey = key,
                         originalLanguage = originalLanguage,
@@ -547,10 +732,18 @@ class MovieRepository(
                         page = page
                     )
                     val items = response.results.mapNotNull {
-                        mapTmdbResultToMovieItem(it, category)
+                        if (category == "Foreign Movies" && it.originalLanguage == "ar") null
+                        else mapTmdbResultToMovieItem(it, category)
                     }
-                    val hasMore = (response.page ?: page) < (response.totalPages ?: page)
-                    return@withContext PaginatedMovies(items, hasMore)
+                    val totalPages = response.totalPages ?: page
+                    val hasMore = (response.page ?: page) < totalPages
+                    return@withContext PaginatedMovies(
+                        items = items,
+                        hasMore = hasMore,
+                        currentPage = response.page ?: page,
+                        totalPages = totalPages,
+                        totalResults = response.totalResults ?: items.size
+                    )
                 }
             } catch (e: Exception) {
                 Log.e("MovieRepository", "TMDB API request failed, falling back: ${e.message}", e)
@@ -562,7 +755,7 @@ class MovieRepository(
         } else {
             emptyList()
         }
-        return@withContext PaginatedMovies(offline, false)
+        return@withContext PaginatedMovies(offline, false, 1, 1, offline.size)
     }
 
     private fun interleaveLists(first: List<MovieItem>, second: List<MovieItem>): List<MovieItem> {

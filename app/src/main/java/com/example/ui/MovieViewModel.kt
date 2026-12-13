@@ -22,8 +22,11 @@ import com.example.security.SecurityReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -49,6 +52,8 @@ class MovieViewModel(
 
     val categories = listOf(
         "All",
+        "Popular Movies",
+        "Trending",
         "Arabic Movies",
         "Foreign Movies",
         "Arabic Series",
@@ -149,6 +154,51 @@ class MovieViewModel(
 
     private val _recentSearches = MutableStateFlow(loadRecentSearches())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
+    // --- Dedicated Category Page State (Multi-page full catalog per section) ---
+    private val _categoryPageKey = MutableStateFlow("Foreign Movies")
+    val categoryPageKey: StateFlow<String> = _categoryPageKey.asStateFlow()
+
+    private val _categoryPageItems = MutableStateFlow<List<MovieItem>>(emptyList())
+    val categoryPageItems: StateFlow<List<MovieItem>> = _categoryPageItems.asStateFlow()
+
+    private val _isCategoryPageLoading = MutableStateFlow(false)
+    val isCategoryPageLoading: StateFlow<Boolean> = _isCategoryPageLoading.asStateFlow()
+
+    private val _isCategoryPageLoadingMore = MutableStateFlow(false)
+    val isCategoryPageLoadingMore: StateFlow<Boolean> = _isCategoryPageLoadingMore.asStateFlow()
+
+    private val _categoryPageHasMore = MutableStateFlow(true)
+    val categoryPageHasMore: StateFlow<Boolean> = _categoryPageHasMore.asStateFlow()
+
+    private val _categoryPageCurrent = MutableStateFlow(1)
+    val categoryPageCurrent: StateFlow<Int> = _categoryPageCurrent.asStateFlow()
+
+    private val _categoryPageTotal = MutableStateFlow(1)
+    val categoryPageTotal: StateFlow<Int> = _categoryPageTotal.asStateFlow()
+
+    private val _categoryPageTotalResults = MutableStateFlow(0)
+    val categoryPageTotalResults: StateFlow<Int> = _categoryPageTotalResults.asStateFlow()
+
+    private val _categoryPageError = MutableStateFlow<String?>(null)
+    val categoryPageError: StateFlow<String?> = _categoryPageError.asStateFlow()
+
+    private val _categoryPageGenre = MutableStateFlow<String?>(null)
+    val categoryPageGenre: StateFlow<String?> = _categoryPageGenre.asStateFlow()
+
+    private val _categoryPageSortBy = MutableStateFlow("popularity.desc")
+    val categoryPageSortBy: StateFlow<String> = _categoryPageSortBy.asStateFlow()
+
+    private val _categoryPageYear = MutableStateFlow<Int?>(null)
+    val categoryPageYear: StateFlow<Int?> = _categoryPageYear.asStateFlow()
+
+    private val _categoryPageMinRating = MutableStateFlow<Double?>(null)
+    val categoryPageMinRating: StateFlow<Double?> = _categoryPageMinRating.asStateFlow()
+
+    private val _categoryPageSearchQuery = MutableStateFlow("")
+    val categoryPageSearchQuery: StateFlow<String> = _categoryPageSearchQuery.asStateFlow()
+
+    private var categoryPageLoadJob: Job? = null
 
     // --- Player & Detail State ---
     private val savedServerIndex = prefs.getInt("default_server_index", 0).coerceIn(0, streamingServers.lastIndex)
@@ -413,6 +463,166 @@ class MovieViewModel(
         _selectedGenre.value = null
         _searchQuery.value = ""
         _minRating.value = null
+    }
+
+    fun getCategoryArabicTitle(categoryKey: String): String = when (categoryKey) {
+        "Popular Movies" -> "الأفلام الشائعة الآن"
+        "Trending" -> "الأكثر مشاهدة اليوم"
+        "Arabic Movies" -> "الأفلام العربية"
+        "Foreign Movies" -> "الأفلام الأجنبية"
+        "Arabic Series" -> "المسلسلات العربية"
+        "Foreign Series" -> "المسلسلات الأجنبية"
+        "Anime" -> "الأنمي والكرتون"
+        else -> "جميع الأعمال"
+    }
+
+    fun openCategoryPage(categoryKey: String) {
+        val isNewCategory = _categoryPageKey.value != categoryKey || _categoryPageItems.value.isEmpty()
+        _categoryPageKey.value = categoryKey
+        if (isNewCategory) {
+            _categoryPageGenre.value = null
+            _categoryPageSortBy.value = "popularity.desc"
+            _categoryPageYear.value = null
+            _categoryPageMinRating.value = null
+            _categoryPageSearchQuery.value = ""
+            loadCategoryPageBatch(reset = true)
+        }
+    }
+
+    fun setCategoryPageGenre(genre: String?) {
+        _categoryPageGenre.value = genre
+        loadCategoryPageBatch(reset = true)
+    }
+
+    fun setCategoryPageSortBy(sort: String) {
+        _categoryPageSortBy.value = sort
+        loadCategoryPageBatch(reset = true)
+    }
+
+    fun setCategoryPageYear(year: Int?) {
+        _categoryPageYear.value = year
+        loadCategoryPageBatch(reset = true)
+    }
+
+    fun setCategoryPageMinRating(rating: Double?) {
+        _categoryPageMinRating.value = rating
+        loadCategoryPageBatch(reset = true)
+    }
+
+    fun setCategoryPageSearchQuery(query: String) {
+        _categoryPageSearchQuery.value = query
+        loadCategoryPageBatch(reset = true)
+    }
+
+    fun resetCategoryPageFilters() {
+        _categoryPageGenre.value = null
+        _categoryPageSortBy.value = "popularity.desc"
+        _categoryPageYear.value = null
+        _categoryPageMinRating.value = null
+        _categoryPageSearchQuery.value = ""
+        loadCategoryPageBatch(reset = true)
+    }
+
+    fun retryCategoryPage() {
+        loadCategoryPageBatch(reset = true)
+    }
+
+    fun loadMoreCategoryPage() {
+        if (_isCategoryPageLoading.value || _isCategoryPageLoadingMore.value || !_categoryPageHasMore.value) return
+        loadCategoryPageBatch(reset = false)
+    }
+
+    private fun loadCategoryPageBatch(reset: Boolean) {
+        if (reset) {
+            categoryPageLoadJob?.cancel()
+            _isCategoryPageLoading.value = true
+            _isCategoryPageLoadingMore.value = false
+            _categoryPageError.value = null
+            _categoryPageCurrent.value = 0
+            _categoryPageHasMore.value = true
+        } else {
+            _isCategoryPageLoadingMore.value = true
+        }
+
+        val category = _categoryPageKey.value
+        val genre = _categoryPageGenre.value
+        val sort = _categoryPageSortBy.value
+        val year = _categoryPageYear.value
+        val rating = _categoryPageMinRating.value
+        val query = _categoryPageSearchQuery.value.takeIf { it.isNotBlank() }
+        val startPage = if (reset) 1 else _categoryPageCurrent.value + 1
+
+        categoryPageLoadJob = viewModelScope.launch {
+            try {
+                // Fetch 2 pages concurrently per batch so each dedicated category page populates richly and fast
+                val batchResult = supervisorScope {
+                    val page1Def = async {
+                        repository.fetchCategoryPage(
+                            category = category,
+                            selectedGenre = genre,
+                            searchQuery = query,
+                            sortBy = sort,
+                            year = year,
+                            minRating = rating,
+                            page = startPage
+                        )
+                    }
+                    val p1 = page1Def.await()
+                    val p2 = if (p1.hasMore) {
+                        runCatching {
+                            repository.fetchCategoryPage(
+                                category = category,
+                                selectedGenre = genre,
+                                searchQuery = query,
+                                sortBy = sort,
+                                year = year,
+                                minRating = rating,
+                                page = startPage + 1
+                            )
+                        }.getOrNull()
+                    } else null
+
+                    val combinedNew = if (p2 != null) {
+                        (p1.items + p2.items).distinctBy { it.id }
+                    } else {
+                        p1.items
+                    }
+                    val lastPage = p2?.currentPage ?: p1.currentPage
+                    val totalPages = p2?.totalPages ?: p1.totalPages
+                    val totalResults = p2?.totalResults ?: p1.totalResults
+                    val hasMore = p2?.hasMore ?: p1.hasMore
+
+                    Triple(
+                        combinedNew,
+                        Triple(lastPage, totalPages, totalResults),
+                        hasMore
+                    )
+                }
+
+                val newItems = batchResult.first
+                val (lastPage, totalPages, totalResults) = batchResult.second
+                val hasMore = batchResult.third
+
+                if (reset) {
+                    _categoryPageItems.value = newItems
+                    _categoryPageHasMore.value = hasMore
+                } else {
+                    val merged = (_categoryPageItems.value + newItems).distinctBy { it.id }
+                    _categoryPageItems.value = merged
+                    _categoryPageHasMore.value = hasMore && newItems.isNotEmpty()
+                }
+                _categoryPageCurrent.value = lastPage
+                _categoryPageTotal.value = totalPages
+                _categoryPageTotalResults.value = totalResults
+            } catch (e: Exception) {
+                if (reset) {
+                    _categoryPageError.value = e.message ?: "تعذر تحميل محتوى القسم"
+                }
+            } finally {
+                _isCategoryPageLoading.value = false
+                _isCategoryPageLoadingMore.value = false
+            }
+        }
     }
 
     fun pickRandomMovie(): MovieItem? {

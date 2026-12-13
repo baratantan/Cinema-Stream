@@ -42,7 +42,8 @@ import com.example.ui.theme.CinemaCrimson
 fun ExploreScreen(
     viewModel: MovieViewModel,
     onMovieClick: (MovieItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenCategoryPage: ((String) -> Unit)? = null
 ) {
     val currentCategory by viewModel.currentCategory.collectAsState()
     val selectedGenre by viewModel.selectedGenre.collectAsState()
@@ -325,6 +326,19 @@ fun ExploreScreen(
                         Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp), tint = CinemaCrimson)
                     }
                 )
+            }
+
+            if (currentCategory != "All" && onOpenCategoryPage != null) {
+                item {
+                    AssistChip(
+                        onClick = { onOpenCategoryPage(currentCategory) },
+                        label = { Text("فتح صفحة القسم الكاملة", fontSize = 11.sp, color = CinemaCrimson) },
+                        leadingIcon = {
+                            Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(14.dp), tint = CinemaCrimson)
+                        },
+                        modifier = Modifier.testTag("explore_open_category_page_chip")
+                    )
+                }
             }
 
             if (hasActiveFilters) {

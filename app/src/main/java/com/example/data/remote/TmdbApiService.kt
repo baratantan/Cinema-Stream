@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit
 data class TmdbDiscoverResponse(
     @param:Json(name = "page") val page: Int? = null,
     @param:Json(name = "total_pages") val totalPages: Int? = null,
+    @param:Json(name = "total_results") val totalResults: Int? = null,
     @param:Json(name = "results") val results: List<TmdbMovieResult>
 )
 

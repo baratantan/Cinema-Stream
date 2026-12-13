@@ -182,12 +182,18 @@ fun DashboardScreen(
                         }
                     }
 
-                    // 2. Category Quick Filter Selector
+                    // 2. Category Quick Selector (opens dedicated page per content section)
                     item {
                         CategorySelector(
                             categories = viewModel.categories,
                             selectedCategory = homeCategoryFilter,
-                            onCategorySelect = { viewModel.setHomeCategoryFilter(it) }
+                            onCategorySelect = { category ->
+                                if (category == "All") {
+                                    viewModel.setHomeCategoryFilter("All")
+                                } else {
+                                    onSeeAllCategory(category)
+                                }
+                            }
                         )
                     }
 
@@ -272,7 +278,7 @@ fun DashboardScreen(
                                 ) {
                                     RailHeader(
                                         title = "الأكثر مشاهدة اليوم (Top 10)",
-                                        onSeeAllClick = { onSeeAllCategory("All") }
+                                        onSeeAllClick = { onSeeAllCategory("Trending") }
                                     )
                                     LazyRow(
                                         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -297,7 +303,7 @@ fun DashboardScreen(
                                     title = "الأفلام الشائعة الآن",
                                     movies = rails.popularMovies,
                                     onMovieClick = onMovieClick,
-                                    onSeeAllClick = { onSeeAllCategory("All") }
+                                    onSeeAllClick = { onSeeAllCategory("Popular Movies") }
                                 )
                             }
                         }
@@ -305,7 +311,7 @@ fun DashboardScreen(
                         // 5. Category Horizontal Rails
                         val sections = listOf(
                             Triple("أفلام عربية مختارة", "Arabic Movies", rails.arabicMovies),
-                            Triple("أفلام عالمية", "Foreign Movies", rails.foreignMovies),
+                            Triple("أفلام أجنبية وعالمية", "Foreign Movies", rails.foreignMovies),
                             Triple("مسلسلات عربية", "Arabic Series", rails.arabicSeries),
                             Triple("مسلسلات أجنبية", "Foreign Series", rails.foreignSeries),
                             Triple("أنمي وكرتون", "Anime", rails.anime)
@@ -544,6 +550,8 @@ fun CategorySelector(
 ) {
     val categoryArabicMap = mapOf(
         "All" to "الكل",
+        "Popular Movies" to "الأفلام الشائعة",
+        "Trending" to "الأكثر مشاهدة",
         "Arabic Movies" to "أفلام عربية",
         "Foreign Movies" to "أفلام أجنبية",
         "Arabic Series" to "مسلسلات عربية",

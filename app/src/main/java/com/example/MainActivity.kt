@@ -62,19 +62,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.example.security.AppIntegrityGuard
 import com.example.ui.MovieViewModel
 import com.example.ui.components.LocalIsInPipMode
 import com.example.ui.components.enterCinemaPipMode
+import com.example.ui.screens.AnimeScreen
+import com.example.ui.screens.ArabicMoviesScreen
+import com.example.ui.screens.ArabicSeriesScreen
+import com.example.ui.screens.CategoryCatalogScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.ExploreScreen
+import com.example.ui.screens.ForeignMoviesScreen
+import com.example.ui.screens.ForeignSeriesScreen
+import com.example.ui.screens.PopularMoviesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SplashScreen
+import com.example.ui.screens.TrendingScreen
 import com.example.ui.screens.WatchlistScreen
 import com.example.ui.theme.CinemaCrimson
 import com.example.ui.theme.MyApplicationTheme
@@ -271,8 +281,101 @@ private fun CinemaNavHost(
                     onNavigateTab("explore")
                 },
                 onSeeAllCategory = { category ->
-                    viewModel.openCategoryInExplore(category)
-                    onNavigateTab("explore")
+                    navController.navigate(dedicatedCategoryRoute(category))
+                }
+            )
+        }
+
+        composable("foreign_movies") {
+            ForeignMoviesScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onMovieClick = { movie ->
+                    viewModel.selectMovie(movie)
+                    navController.navigate("detail")
+                }
+            )
+        }
+
+        composable("arabic_movies") {
+            ArabicMoviesScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onMovieClick = { movie ->
+                    viewModel.selectMovie(movie)
+                    navController.navigate("detail")
+                }
+            )
+        }
+
+        composable("foreign_series") {
+            ForeignSeriesScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onMovieClick = { movie ->
+                    viewModel.selectMovie(movie)
+                    navController.navigate("detail")
+                }
+            )
+        }
+
+        composable("arabic_series") {
+            ArabicSeriesScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onMovieClick = { movie ->
+                    viewModel.selectMovie(movie)
+                    navController.navigate("detail")
+                }
+            )
+        }
+
+        composable("anime") {
+            AnimeScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onMovieClick = { movie ->
+                    viewModel.selectMovie(movie)
+                    navController.navigate("detail")
+                }
+            )
+        }
+
+        composable("popular_movies") {
+            PopularMoviesScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onMovieClick = { movie ->
+                    viewModel.selectMovie(movie)
+                    navController.navigate("detail")
+                }
+            )
+        }
+
+        composable("trending") {
+            TrendingScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onMovieClick = { movie ->
+                    viewModel.selectMovie(movie)
+                    navController.navigate("detail")
+                }
+            )
+        }
+
+        composable(
+            route = "category/{categoryKey}",
+            arguments = listOf(navArgument("categoryKey") { type = NavType.StringType })
+        ) { backStackEntry ->
+            val rawKey = backStackEntry.arguments?.getString("categoryKey") ?: "Foreign Movies"
+            val categoryKey = android.net.Uri.decode(rawKey)
+            CategoryCatalogScreen(
+                categoryKey = categoryKey,
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onMovieClick = { movie ->
+                    viewModel.selectMovie(movie)
+                    navController.navigate("detail")
                 }
             )
         }
@@ -283,6 +386,9 @@ private fun CinemaNavHost(
                 onMovieClick = { movie ->
                     viewModel.selectMovie(movie)
                     navController.navigate("detail")
+                },
+                onOpenCategoryPage = { category ->
+                    navController.navigate(dedicatedCategoryRoute(category))
                 }
             )
         }
@@ -441,3 +547,15 @@ private fun SecurityTamperBlockedScreen() {
         }
     }
 }
+
+private fun dedicatedCategoryRoute(category: String): String = when (category) {
+    "Foreign Movies" -> "foreign_movies"
+    "Arabic Movies" -> "arabic_movies"
+    "Foreign Series" -> "foreign_series"
+    "Arabic Series" -> "arabic_series"
+    "Anime" -> "anime"
+    "Popular Movies" -> "popular_movies"
+    "Trending" -> "trending"
+    else -> "category/${android.net.Uri.encode(category)}"
+}
+
