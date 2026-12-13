@@ -56,3 +56,8 @@
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.**
 
+# --- WebView JavascriptInterface Rules ---
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+

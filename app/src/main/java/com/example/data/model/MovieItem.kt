@@ -42,7 +42,7 @@ data class TrailerVideo(
     val type: String
 ) {
     val youtubeEmbedUrl: String
-        get() = "https://www.youtube.com/embed/$key?autoplay=1&rel=0"
+        get() = "https://www.youtube-nocookie.com/embed/$key?autoplay=1&rel=0&playsinline=1&enablejsapi=1"
 
     val youtubeWatchUrl: String
         get() = "https://www.youtube.com/watch?v=$key"

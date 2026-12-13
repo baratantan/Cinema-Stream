@@ -321,24 +321,24 @@ class ArabicStreamResolver(
             }
 
             collected.addAll(filtered)
-            if (collected.size >= 2) break
+            if (collected.distinctBy { it.first.videoId }.size >= 5) break
         }
 
         val bestCandidates = collected
             .distinctBy { it.first.videoId }
             .sortedByDescending { it.second }
-            .take(2)
+            .take(5)
 
         return bestCandidates.mapIndexed { index, (candidate, _) ->
             val label = if (index == 0) {
-                if (isTvShow) "يوتيوب السحابي (الحلقة كاملة)" else "يوتيوب السحابي (الفيلم كامل)"
+                "يوتيوب 1 (HD)"
             } else {
-                "يوتيوب بديل ${index + 1} (HD)"
+                "يوتيوب ${index + 1} (بديل)"
             }
-            val embedUrl = "https://www.youtube.com/embed/${candidate.videoId}?autoplay=1&rel=0&playsinline=1"
+            val embedUrl = "https://www.youtube-nocookie.com/embed/${candidate.videoId}?autoplay=1&rel=0&playsinline=1&enablejsapi=1"
             StreamingServer(
                 name = label,
-                baseUrl = "https://www.youtube.com/embed",
+                baseUrl = "https://www.youtube-nocookie.com/embed",
                 isMoviePattern = embedUrl,
                 isTvPattern = embedUrl,
                 resolvedUrl = embedUrl,

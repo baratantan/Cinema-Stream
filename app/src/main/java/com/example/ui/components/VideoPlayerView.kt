@@ -9,10 +9,13 @@ import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -118,9 +121,19 @@ fun VideoPlayerView(
         }
     }
 
+    val youtubeVideoId = remember(sanitizedUrl) { extractYouTubeVideoId(sanitizedUrl) }
+    val targetPlaybackUrl = remember(sanitizedUrl, youtubeVideoId) {
+        if (youtubeVideoId != null) {
+            "https://www.youtube-nocookie.com/embed/$youtubeVideoId?autoplay=1&rel=0&playsinline=1&enablejsapi=1&origin=https://localhost"
+        } else {
+            sanitizedUrl
+        }
+    }
+
     var isLoading by remember { mutableStateOf(true) }
     var loadProgress by remember { mutableIntStateOf(0) }
-    var hasLoadError by remember(sanitizedUrl) { mutableStateOf(false) }
+    var hasLoadError by remember(targetPlaybackUrl) { mutableStateOf(false) }
+    var youtubeEmbedErrorCode by remember(targetPlaybackUrl) { mutableStateOf<Int?>(null) }
     var loadedSourceUrl by remember { mutableStateOf<String?>(null) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -269,6 +282,7 @@ fun VideoPlayerView(
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
+                            databaseEnabled = true
                             mediaPlaybackRequiresUserGesture = false
                             allowFileAccess = false
                             allowContentAccess = false
@@ -284,6 +298,17 @@ fun VideoPlayerView(
                                 setAcceptThirdPartyCookies(targetWebView, true)
                             }
                         }
+                        addJavascriptInterface(
+                            YouTubeEmbedBridge { code ->
+                                Handler(Looper.getMainLooper()).post {
+                                    if (code == 100 || code == 101 || code == 150 || code == 152 || code == 153) {
+                                        youtubeEmbedErrorCode = code
+                                        isLoading = false
+                                    }
+                                }
+                            },
+                            "AndroidYouTubeBridge"
+                        )
 
                         val adBlockHosts = listOf(
                             "doubleclick.net",
@@ -366,13 +391,25 @@ fun VideoPlayerView(
                                     return true
                                 }
 
-                                // Allow nested player iframes (e.g. cloudnestra, cloudflare, CDN players)
+                                // Intercept clicks on "Watch on YouTube" / youtube.com/watch links and launch official YouTube app
+                                if ((host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be") &&
+                                    !destinationUrl.contains("/embed/", ignoreCase = true)
+                                ) {
+                                    val clickedId = extractYouTubeVideoId(destinationUrl) ?: youtubeVideoId
+                                    if (!clickedId.isNullOrBlank()) {
+                                        openInYouTubeApp(context, clickedId)
+                                        return true
+                                    }
+                                }
+
+                                // Allow nested player iframes (e.g. youtube-nocookie, cloudnestra, cloudflare, CDN players)
                                 if (request.isForMainFrame == false) {
                                     return false
                                 }
 
-                                val sourceHost = runCatching { Uri.parse(sanitizedUrl).host?.lowercase() }.getOrNull().orEmpty()
+                                val sourceHost = runCatching { Uri.parse(targetPlaybackUrl).host?.lowercase() }.getOrNull().orEmpty()
                                 val allowedPrefixesOrDomains = listOf(
+                                    "localhost",
                                     "vidsrc.", "embed.su", "autoembed.", "multiembed.", "superembed.",
                                     "2embed.", "vidlink.", "cloudnestra.", "cloudflare.", "challenges.cloudflare.com",
                                     "twitch.tv", "youtube.com", "youtu.be", "youtube-nocookie.com",
@@ -431,17 +468,18 @@ fun VideoPlayerView(
                         }
 
                         if (!isWaitingForExternalResolution) {
-                            loadedSourceUrl = sanitizedUrl
-                            loadTargetInWebView(this, sanitizedUrl)
+                            loadedSourceUrl = targetPlaybackUrl
+                            loadTargetInWebView(this, targetPlaybackUrl, youtubeVideoId)
                         }
                     }
                 },
                 update = { webView ->
-                    if (!isWaitingForExternalResolution && loadedSourceUrl != sanitizedUrl) {
-                        loadedSourceUrl = sanitizedUrl
+                    if (!isWaitingForExternalResolution && loadedSourceUrl != targetPlaybackUrl) {
+                        loadedSourceUrl = targetPlaybackUrl
                         isLoading = true
                         hasLoadError = false
-                        loadTargetInWebView(webView, sanitizedUrl)
+                        youtubeEmbedErrorCode = null
+                        loadTargetInWebView(webView, targetPlaybackUrl, youtubeVideoId)
                     }
                 },
                 modifier = Modifier.fillMaxSize()
@@ -492,16 +530,17 @@ fun VideoPlayerView(
             }
         }
 
-        // Error Recovery Overlay
-        if (hasLoadError && !isInPipMode) {
+        // Error Recovery Overlay (Network error OR YouTube 152/150 embed restriction)
+        if ((hasLoadError || youtubeEmbedErrorCode != null) && !isInPipMode) {
+            val isYouTubeRestricted = youtubeEmbedErrorCode != null && youtubeVideoId != null
             Surface(
-                color = Color.Black.copy(alpha = 0.88f),
+                color = Color.Black.copy(alpha = 0.90f),
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, CinemaCrimson.copy(alpha = 0.5f)),
+                border = BorderStroke(1.dp, CinemaCrimson.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
-                    .widthIn(max = 360.dp)
+                    .widthIn(max = 400.dp)
                     .testTag("player_error_overlay")
             ) {
                 Column(
@@ -510,31 +549,61 @@ fun VideoPlayerView(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.CloudOff,
+                        imageVector = if (isYouTubeRestricted) Icons.Default.OndemandVideo else Icons.Default.CloudOff,
                         contentDescription = null,
                         tint = CinemaCrimson,
                         modifier = Modifier.size(38.dp)
                     )
                     Text(
-                        text = "تعذر تحميل البث من هذا السيرفر",
+                        text = if (isYouTubeRestricted) {
+                            "القناة تمنع التضمين داخل التطبيق (رمز $youtubeEmbedErrorCode)"
+                        } else {
+                            "تعذر تحميل البث من هذا السيرفر"
+                        },
                         color = Color.White,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
-                            onClick = {
-                                hasLoadError = false
-                                isLoading = true
-                                webViewRef?.reload()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = CinemaCrimson),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("إعادة المحاولة", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    if (isYouTubeRestricted) {
+                        Text(
+                            text = "يمكنك التبديل لسيرفر يوتيوب بديل أو المشاهدة مباشرة في تطبيق يوتيوب الرسمي.",
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (youtubeVideoId != null) {
+                            Button(
+                                onClick = { openInYouTubeApp(context, youtubeVideoId) },
+                                colors = ButtonDefaults.buttonColors(containerColor = CinemaCrimson),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("player_error_open_youtube_button")
+                            ) {
+                                Icon(Icons.Default.PlayCircleFilled, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("فتح في تطبيق يوتيوب", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    hasLoadError = false
+                                    youtubeEmbedErrorCode = null
+                                    isLoading = true
+                                    webViewRef?.reload()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = CinemaCrimson),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("إعادة المحاولة", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
 
                         if (servers.size > 1 && onSelectServer != null) {
@@ -543,16 +612,18 @@ fun VideoPlayerView(
                                     val idx = servers.indexOf(selectedServer)
                                     val next = servers[(idx + 1) % servers.size]
                                     hasLoadError = false
+                                    youtubeEmbedErrorCode = null
                                     isLoading = true
                                     onSelectServer(next)
                                 },
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f)),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("player_error_next_server_button")
                             ) {
                                 Icon(Icons.Default.Dns, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("سيرفر آخر", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("سيرفر بديل", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -607,7 +678,7 @@ fun VideoPlayerView(
             }
         }
 
-        // Compact floating toggle button when HUD is hidden so WebView taps stay unobstructed
+        // Compact floating controls when HUD is hidden (includes direct YouTube App button when watching YouTube)
         AnimatedVisibility(
             visible = !showControls && !isScreenLocked && !isInPipMode,
             enter = fadeIn(),
@@ -620,6 +691,55 @@ fun VideoPlayerView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (youtubeVideoId != null) {
+                    Button(
+                        onClick = { openInYouTubeApp(context, youtubeVideoId) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = CinemaCrimson.copy(alpha = 0.92f),
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("player_open_youtube_app_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayCircleFilled,
+                            contentDescription = "فتح في تطبيق يوتيوب",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("فتح في تطبيق يوتيوب", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+
+                    if (servers.size > 1 && onSelectServer != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                val idx = servers.indexOf(selectedServer)
+                                val next = servers[(idx + 1) % servers.size]
+                                hasLoadError = false
+                                youtubeEmbedErrorCode = null
+                                isLoading = true
+                                onSelectServer(next)
+                            },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = Color.Black.copy(alpha = 0.65f),
+                                contentColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(20.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(40.dp)
+                                .testTag("player_quick_next_server_button")
+                        ) {
+                            Icon(Icons.Default.Dns, contentDescription = "السيرفر التالي", modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("سيرفر بديل", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
                 sleepTimerSeconds?.let { secs ->
                     Surface(
                         color = Color.Black.copy(alpha = 0.65f),
@@ -1077,11 +1197,42 @@ fun VideoPlayerView(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (youtubeVideoId != null) {
+                            Button(
+                                onClick = {
+                                    hudInteractionTick++
+                                    openInYouTubeApp(context, youtubeVideoId)
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CinemaCrimson,
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(18.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("player_hud_youtube_app_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayCircleFilled,
+                                    contentDescription = "فتح في تطبيق يوتيوب",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("فتح في تطبيق يوتيوب", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
                         IconButton(
                             onClick = {
                                 hudInteractionTick++
+                                val externalUrl = if (youtubeVideoId != null) {
+                                    "https://www.youtube.com/watch?v=$youtubeVideoId"
+                                } else {
+                                    targetPlaybackUrl
+                                }
                                 try {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(sanitizedUrl)).apply {
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl)).apply {
                                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     }
                                     context.startActivity(intent)
@@ -1106,8 +1257,9 @@ fun VideoPlayerView(
                             onClick = {
                                 hudInteractionTick++
                                 hasLoadError = false
+                                youtubeEmbedErrorCode = null
                                 isLoading = true
-                                webViewRef?.reload()
+                                loadTargetInWebView(webViewRef ?: return@IconButton, targetPlaybackUrl, youtubeVideoId)
                             },
                             modifier = Modifier
                                 .size(38.dp)
@@ -1128,9 +1280,102 @@ fun VideoPlayerView(
     }
 }
 
-private fun loadTargetInWebView(webView: WebView, targetUrl: String) {
+private class YouTubeEmbedBridge(
+    private val onEmbedError: (Int) -> Unit
+) {
+    @JavascriptInterface
+    fun onYouTubeEmbedError(code: Int) {
+        onEmbedError(code)
+    }
+}
+
+private fun extractYouTubeVideoId(url: String): String? {
+    val embedRegex = Regex("(?:youtube\\.com|youtube-nocookie\\.com)/embed/([A-Za-z0-9_-]{11})")
+    embedRegex.find(url)?.groupValues?.getOrNull(1)?.let { return it }
+
+    val shortRegex = Regex("youtu\\.be/([A-Za-z0-9_-]{11})")
+    shortRegex.find(url)?.groupValues?.getOrNull(1)?.let { return it }
+
+    val watchRegex = Regex("[?&]v=([A-Za-z0-9_-]{11})")
+    return watchRegex.find(url)?.groupValues?.getOrNull(1)
+}
+
+private fun openInYouTubeApp(context: Context, videoId: String) {
+    try {
+        val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$videoId")).apply {
+            setPackage("com.google.android.youtube")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(appIntent)
+    } catch (_: Exception) {
+        try {
+            val fallbackIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.youtube.com/watch?v=$videoId")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallbackIntent)
+        } catch (e: Exception) {
+            android.util.Log.e("VideoPlayerView", "Failed to open YouTube app: ${e.message}")
+        }
+    }
+}
+
+private fun loadTargetInWebView(webView: WebView, targetUrl: String, youtubeVideoId: String?) {
     val lower = targetUrl.substringBefore('?').lowercase(Locale.US)
     when {
+        youtubeVideoId != null -> {
+            val embedSrc =
+                "https://www.youtube-nocookie.com/embed/$youtubeVideoId?autoplay=1&rel=0&playsinline=1&enablejsapi=1&origin=https%3A%2F%2Flocalhost"
+            val html = """
+                <!DOCTYPE html>
+                <html>
+                <head>
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+                    <style>
+                        html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+                        iframe { width: 100%; height: 100%; border: 0; display: block; background: #000; }
+                    </style>
+                </head>
+                <body>
+                    <iframe
+                        id="ytplayer"
+                        src="$embedSrc"
+                        title="Cinema Stream Player"
+                        referrerpolicy="strict-origin-when-cross-origin"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                        allowfullscreen>
+                    </iframe>
+                    <script>
+                        (function() {
+                            var frame = document.getElementById('ytplayer');
+                            function registerListener() {
+                                try {
+                                    frame.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 'ytplayer' }), '*');
+                                } catch (e) {}
+                            }
+                            frame.addEventListener('load', function() {
+                                registerListener();
+                                setTimeout(registerListener, 400);
+                            });
+                            window.addEventListener('message', function(evt) {
+                                try {
+                                    var data = typeof evt.data === 'string' ? JSON.parse(evt.data) : evt.data;
+                                    if (data && data.event === 'onError' && typeof data.info === 'number') {
+                                        if (window.AndroidYouTubeBridge && window.AndroidYouTubeBridge.onYouTubeEmbedError) {
+                                            window.AndroidYouTubeBridge.onYouTubeEmbedError(data.info);
+                                        }
+                                    }
+                                } catch (e) {}
+                            });
+                        })();
+                    </script>
+                </body>
+                </html>
+            """.trimIndent()
+            webView.loadDataWithBaseURL("https://localhost/", html, "text/html", "UTF-8", null)
+        }
         lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".m3u8") -> {
             val safeSrc = targetUrl.replace("\"", "%22").replace("'", "%27")
             val html = """
@@ -1149,10 +1394,6 @@ private fun loadTargetInWebView(webView: WebView, targetUrl: String) {
                 </html>
             """.trimIndent()
             webView.loadDataWithBaseURL("https://archive.org/", html, "text/html", "UTF-8", null)
-        }
-        targetUrl.contains("youtube.com/embed", ignoreCase = true) ||
-            targetUrl.contains("youtube-nocookie.com/embed", ignoreCase = true) -> {
-            webView.loadUrl(targetUrl, mapOf("Referer" to "https://www.youtube.com/"))
         }
         else -> {
             webView.loadUrl(targetUrl)

@@ -133,4 +133,30 @@ class ArabicStreamResolverTest {
         )
         assertEquals("https://archive.org/embed/al_keef_1985?autoplay=1", arabicServer.getMovieUrl(99999))
     }
+
+    @Test
+    fun `trailer embed uses youtube nocookie domain and parser handles 5 distinct videos`() {
+        val trailer = com.example.data.model.TrailerVideo(
+            key = "dQw4w9WgXcQ",
+            name = "Trailer",
+            site = "YouTube",
+            type = "Trailer"
+        )
+        assertTrue(trailer.youtubeEmbedUrl.startsWith("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"))
+
+        val fakeHtml = """
+            <script>
+            var ytInitialData = {"contents":[
+                {"videoRenderer":{"videoId":"vid00000001","title":{"runs":[{"text":"فيلم 1 كامل"}]},"lengthText":{"simpleText":"1:40:00"}}},
+                {"videoRenderer":{"videoId":"vid00000002","title":{"runs":[{"text":"فيلم 2 كامل"}]},"lengthText":{"simpleText":"1:42:00"}}},
+                {"videoRenderer":{"videoId":"vid00000003","title":{"runs":[{"text":"فيلم 3 كامل"}]},"lengthText":{"simpleText":"1:45:00"}}},
+                {"videoRenderer":{"videoId":"vid00000004","title":{"runs":[{"text":"فيلم 4 كامل"}]},"lengthText":{"simpleText":"1:38:00"}}},
+                {"videoRenderer":{"videoId":"vid00000005","title":{"runs":[{"text":"فيلم 5 كامل"}]},"lengthText":{"simpleText":"1:50:00"}}}
+            ]};
+            </script>
+        """.trimIndent()
+        val parsed = ArabicStreamResolver.parseYouTubeSearchHtml(fakeHtml)
+        assertEquals(5, parsed.size)
+        assertEquals("vid00000005", parsed[4].videoId)
+    }
 }
