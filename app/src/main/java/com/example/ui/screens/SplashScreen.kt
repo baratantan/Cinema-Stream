@@ -200,8 +200,13 @@ fun SplashScreen(
             .testTag("splash_screen_root")
     ) {
         val isCompactHeight = maxHeight < 540.dp
-        val logoBadgeSize = if (isCompactHeight) 92.dp else 124.dp
-        val titleFontSize = if (isCompactHeight) 28.sp else 36.sp
+        val isNarrowWidth = maxWidth < 380.dp
+        val logoBadgeSize = if (isCompactHeight) 92.dp else 120.dp
+        val titleFontSize = when {
+            isCompactHeight || maxWidth < 340.dp -> 23.sp
+            isNarrowWidth -> 27.sp
+            else -> 32.sp
+        }
 
         // 1. Panoramic Ken Burns Moving Cinema Background
         Image(
@@ -359,7 +364,12 @@ fun SplashScreen(
                         painter = painterResource(id = R.drawable.cinema_stream_logo_1784238499040),
                         contentDescription = stringResource(id = R.string.splash_logo_content_description),
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = 1.24f
+                                scaleY = 1.24f
+                            }
                     )
 
                     // Diagonal glossy cinema shimmer across the logo
@@ -389,54 +399,66 @@ fun SplashScreen(
 
             Spacer(modifier = Modifier.height(if (isCompactHeight) 14.dp else 24.dp))
 
-            // Panoramic Split-Reveal Title ("CINEMA" glides from left, "STREAM" glides from right)
-            val trackingSp = (8f - (4.5f * titleSplitProgress.value)).sp
-            val splitOffsetPx = (1f - titleSplitProgress.value) * 44f
+            // Panoramic Split-Reveal Title ("CINEMA" glides from left, "STREAM" glides from right on one crisp line)
+            val trackingSp = (4.5f - (2.3f * titleSplitProgress.value)).sp
+            val splitOffsetPx = (1f - titleSplitProgress.value) * 34f
 
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.alpha(titleSplitProgress.value)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(titleSplitProgress.value)
                 ) {
                     Text(
                         text = "CINEMA",
                         fontFamily = OutfitFontFamily,
                         fontSize = titleFontSize,
+                        lineHeight = titleFontSize,
                         fontWeight = FontWeight.Black,
                         color = Color.White,
                         letterSpacing = trackingSp,
-                        style = MaterialTheme.typography.displayLarge.copy(
+                        maxLines = 1,
+                        softWrap = false,
+                        style = androidx.compose.ui.text.TextStyle(
                             shadow = Shadow(
                                 color = CinemaCrimson.copy(alpha = 0.85f),
                                 offset = Offset(0f, 0f),
                                 blurRadius = glowPulse
                             )
                         ),
-                        modifier = Modifier.graphicsLayer {
-                            translationX = -splitOffsetPx.dp.toPx()
-                        }
+                        modifier = Modifier
+                            .alignByBaseline()
+                            .graphicsLayer {
+                                translationX = -splitOffsetPx.dp.toPx()
+                            }
                     )
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Text(
                         text = "STREAM",
                         fontFamily = OutfitFontFamily,
                         fontSize = titleFontSize,
+                        lineHeight = titleFontSize,
                         fontWeight = FontWeight.Bold,
                         color = CinemaCrimson,
                         letterSpacing = trackingSp,
-                        style = MaterialTheme.typography.displayLarge.copy(
+                        maxLines = 1,
+                        softWrap = false,
+                        style = androidx.compose.ui.text.TextStyle(
                             shadow = Shadow(
                                 color = CinemaCrimson.copy(alpha = 0.95f),
                                 offset = Offset(0f, 0f),
                                 blurRadius = glowPulse
                             )
                         ),
-                        modifier = Modifier.graphicsLayer {
-                            translationX = splitOffsetPx.dp.toPx()
-                        }
+                        modifier = Modifier
+                            .alignByBaseline()
+                            .graphicsLayer {
+                                translationX = splitOffsetPx.dp.toPx()
+                            }
                     )
                 }
             }

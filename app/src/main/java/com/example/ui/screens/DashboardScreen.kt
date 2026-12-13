@@ -35,10 +35,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -479,24 +481,34 @@ private fun HomeTopHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "CINEMA",
-                fontFamily = OutfitFontFamily,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Black,
-                color = if (isScrolled) MaterialTheme.colorScheme.onSurface else Color.White,
-                letterSpacing = 1.5.sp
-            )
-            Spacer(modifier = Modifier.width(5.dp))
-            Text(
-                text = "STREAM",
-                fontFamily = OutfitFontFamily,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = CinemaCrimson,
-                letterSpacing = 1.5.sp
-            )
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "CINEMA",
+                    fontFamily = OutfitFontFamily,
+                    fontSize = 20.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Black,
+                    color = if (isScrolled) MaterialTheme.colorScheme.onSurface else Color.White,
+                    letterSpacing = 1.4.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.alignByBaseline()
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = "STREAM",
+                    fontFamily = OutfitFontFamily,
+                    fontSize = 20.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = CinemaCrimson,
+                    letterSpacing = 1.4.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.alignByBaseline()
+                )
+            }
         }
 
         Row(

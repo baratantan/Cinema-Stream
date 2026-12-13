@@ -455,26 +455,26 @@ fun DetailScreen(
                         }
                     }
 
-                    // Adsterra Banner Integration
+                    // Adsterra Banner Integration (collapses to 0.dp if unavailable)
                     val adKey = viewModel.getAdsterraBannerKey()
                     val adDomain = viewModel.getAdsterraBannerDomain()
                     if (adKey.isNotBlank() && adKey != "YOUR_ADSTERRA_KEY_HERE") {
                         val adWidth = viewModel.getAdsterraBannerWidth()
                         val adHeight = viewModel.getAdsterraBannerHeight()
 
-                        Spacer(modifier = Modifier.height(16.dp))
                         key(adKey, adDomain, adWidth, adHeight) {
                             AdsterraAdBanner(
                                 adKey = adKey,
                                 adDomain = adDomain,
                                 width = adWidth,
                                 height = adHeight,
+                                topPaddingWhenVisible = 16.dp,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(22.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
 
                     // 3. Compact Server Selector Chips
                     Text("خوادم وسيرفرات البث", color = MaterialTheme.colorScheme.onBackground, fontSize = 16.sp, fontWeight = FontWeight.Bold)
